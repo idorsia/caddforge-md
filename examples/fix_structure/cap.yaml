@@ -1,0 +1,6 @@
+backend: local
+input_pdb: data/protein.pdb
+forcefields:
+  - amber14-all.xml
+protonation_policy: preserve
+termini_policy: cap

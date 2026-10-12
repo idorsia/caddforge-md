@@ -1,0 +1,13 @@
+# Replace paths with one complex and its authoritative ligand chemistry.
+complex_pdb_path: complex.pdb
+ligand_path: ligand.sdf
+lig_resname: LIG
+mode: sidechains_free_backbone_restrained
+pocket_radius_angstrom: 5.0
+shell_radius_angstrom: 5.0
+backbone_restraint_strength: moderate
+shell_restraint_strength: very_strong
+tolerance_kj_mol_nm: 10.0
+max_iterations: 1000
+platform: CPU
+run_directory: runs/minimize-sidechains_free_backbone_restrained

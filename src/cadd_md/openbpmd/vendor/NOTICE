@@ -1,0 +1,19 @@
+This directory contains third-party code vendored from:
+https://github.com/Gervasiolab/OpenBPMD
+
+Vendored file:
+- openbpmd.py
+
+Local modifications:
+- CADDForge carries local changes to the vendored OpenBPMD script.
+- Current local changes include configurable bias-deposition interval support
+  and a changed default metadynamics hill height.
+- Runtime minimization/equilibration coordinates use topology-bound NPZ archives
+  and matching periodic vectors; analysis reads the original parameter topology.
+- Native Amber Na+/Cl- names are excluded from solute equilibration restraints.
+- Versioned runtime summaries retain protocol counts, software/source provenance,
+  checksums and failure causes. Protocol step constants allow shortened generated
+  scientific tests; production step counts retain their previous values.
+
+License:
+- MIT License (see ../../../THIRD_PARTY_LICENSES/OpenBPMD-MIT.txt from repo root)

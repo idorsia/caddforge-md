@@ -1,0 +1,31 @@
+# Scatter a placeholder multi-record query library into one template-mode Inducia job per ligand.
+version: 1
+name: inducia-template-library
+
+defaults:
+  backend: local
+  run_directory: runs/inducia-template-library
+  registry_path: runs/job_registry.sqlite
+  job_name: inducia-library
+  export_results: false
+
+stages:
+  - id: inducia
+    tool: md/inducia
+    config:
+      mode: template
+      receptor_pdb_path: receptor.pdb
+      query_ligand_sdf_path: query_library.sdf
+      template_ligand_sdf_path: known_binder.sdf
+      ligand_resname: LIG
+      max_local_workers: 1
+      gnina:
+        cnn_scoring: rescore
+        pose_sort_order: CNNscore
+      openbpmd:
+        max_input_complexes: 5
+      progress:
+        interval_seconds: 30
+    scatter:
+      by: query_ligand_sdf_path
+      chunk_size: 1

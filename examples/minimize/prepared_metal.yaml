@@ -1,0 +1,14 @@
+# Supply a scientifically validated nonperiodic Amber metal-site model.
+# This template does not generate or validate a model's physical accuracy.
+complex_pdb_path: complex_with_metal.pdb
+ligand_path: ligand.sdf
+amber_topology_path: prepared.prmtop
+amber_coordinates_path: prepared.inpcrd
+amber_mapping_path: prepared_mapping.json
+mode: sidechains_free_backbone_restrained
+metal_sites:
+  - atom_index: 1500 # zero-based INPUT atom index, not PDB serial
+    oxidation_state: 2
+    coordinating_atom_indices: [123, 234, 345, 456] # replace with actual donors
+    parameter_source: "Replace with parameter-set citation, version, and site model"
+run_directory: runs/minimize-metal

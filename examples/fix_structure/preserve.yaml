@@ -1,0 +1,7 @@
+backend: local
+input_pdb: data/protein.pdb
+forcefields:
+  - amber14-all.xml
+  - /absolute/path/to/your_validated_terminal_templates.xml
+protonation_policy: preserve
+termini_policy: preserve

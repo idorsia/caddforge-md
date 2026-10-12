@@ -1,0 +1,14 @@
+# Replace indices with zero-based INPUT residue indices, not PDB numbers.
+complex_pdb_path: complex_with_cofactor_and_water.pdb
+ligand_path: ligand.sdf
+mode: pocket_restrained
+cofactors:
+  - residue_index: 200
+    chemistry_path: cofactor.sdf
+component_mobility:
+  200:
+    mobility: restrained
+    restraint_strength: moderate # k = 1000 kJ mol^-1 nm^-2, E = 0.5*k*displacement^2
+  201:
+    mobility: free # retained water; flexible geometry, no positional restraints
+run_directory: runs/minimize-components

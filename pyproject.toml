@@ -1,0 +1,75 @@
+[build-system]
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
+
+[project]
+name = "caddforge-md"
+description = "Molecular dynamics workflows for the CADDForge toolbox."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "caddforge-core>=0.21.0",
+  "caddforge-descriptors>=0.8.0",
+  "caddforge-docking>=0.3.0",
+  "matplotlib>=3.10.8",
+  "mdanalysis>=2.9.0",
+  "mdtraj>=1.10.3",
+  "parmed>=4.3.0",
+  "rdkit>=2022.9.5",
+  "scikit-learn>=1.1.0",
+]
+dynamic = ["version"]
+authors = [
+  { name = "Manuel Sellner", email = "manuel.sellner@idorsia.com" },
+  { name = "Christoph Sager", email = "christoph.sager@idorsia.com" },
+]
+license = { text = "MIT" }
+
+[project.entry-points."caddforge.tools"]
+md-openbpmd = "cadd_md.tool:OpenBPMDTool"
+md-plain-md = "cadd_md.tool:PlainMDTool"
+md-fix-structure = "cadd_md.tool:FixStructureTool"
+md-center-and-align = "cadd_md.tool:CenterAndAlignTool"
+md-extract-frames = "cadd_md.tool:ExtractFramesTool"
+md-cluster-representative = "cadd_md.tool:ClusterRepresentativeTool"
+md-grand = "cadd_md.tool:GrandTool"
+md-inducia = "cadd_md.tool:InduciaTool"
+md-minimize = "cadd_md.tool:MinimizeTool"
+
+[project.entry-points."caddforge.gui_extensions"]
+md-gui = "cadd_md.gui_extension:MDGuiExtension"
+
+[project.optional-dependencies]
+minimize = [
+  "openmm>=8.2",
+  "numpy>=1.26",
+  "scipy>=1.11",
+]
+test = [
+  "hypothesis>=6.0",
+  "pytest>=8.0",
+]
+gui = [
+  "caddforge-gui>=0.2.0",
+  "fastapi>=0.110",
+  "python-multipart>=0.0.21",
+]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cadd_md"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"THIRD_PARTY_LICENSES/OpenBPMD-MIT.txt" = "cadd_md/THIRD_PARTY_LICENSES/OpenBPMD-MIT.txt"
+"src/cadd_md/openbpmd/vendor/NOTICE" = "cadd_md/openbpmd/vendor/NOTICE"
+
+[tool.pytest.ini_options]
+markers = [
+  "external: requires external scientific runtimes; structural fixtures are generated or explicitly supplied",
+  "slow: long-running scientific integration test excluded from the default CI suite",
+]

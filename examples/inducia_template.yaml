@@ -1,0 +1,86 @@
+# Complete template-mode Inducia configuration using placeholder input paths.
+run_directory: runs/inducia-template
+registry_path: runs/job_registry.sqlite
+backend: local
+slurm_partition: null
+slurm_time: null
+slurm_account: null
+sbatch_options: []
+slurm_setup_commands: []
+job_name: inducia-template-example
+export_results: false
+slurm_nodes: 1
+slurm_ntasks: 1
+slurm_cpus_per_task: 1
+slurm_env_pack_path: null
+slurm_env_cache_enabled: true
+slurm_env_cache_dir: null
+slurm_wheelhouse_path: null
+slurm_requirements_path: null
+
+mode: template
+receptor_pdb_path: receptor.pdb
+residue_states: {}
+query_ligand_sdf_path: query_ligand.sdf
+template_ligand_sdf_path: known_binder.sdf
+autobox_ligand_path: null
+box_center: null
+box_size: null
+ligand_resname: LIG
+max_local_workers: 1
+
+phesa:
+  max_confs: 200
+clustering:
+  rmsd_cutoff_angstrom: 1.0
+clash_detection:
+  allowed_vdw_overlap_angstrom: 0.4
+gnina:
+  gnina_executable: gnina
+  auto_flex_radius_angstrom: 3.5
+  auto_max_flexible_residues: 12
+  num_modes: 9
+  exhaustiveness: null
+  min_rmsd_filter: null
+  scoring: null
+  cnn_scoring: rescore
+  cnn: null
+  cnn_model: null
+  cpu: null
+  seed: 2026
+  add_hydrogens: null
+  device: null
+  no_gpu: null
+  pose_sort_order: CNNscore
+  autobox_add: 4.0
+  autobox_extend: null
+  extra_gnina_args: []
+grand:
+  sphere_radius_angstrom: 10.0
+  n_ghost_waters: 150
+  nonbonded_cutoff_nm: 0.9
+  temperature_kelvin: 300.0
+  initialization_passes: 7500
+  max_production_passes: 100000
+  ph: 7.4
+  padding_nm: 1.2
+  ionic_strength_molar: 0.15
+  align_selection: null
+  frame_analysis_interval: 1
+openbpmd:
+  max_input_complexes: null
+  ligand_net_charge: null
+  solvent_padding_angstrom: 10.0
+  openbpmd_script_path: null
+  nreps: 10
+  hill_height: 0.05
+  deposit_interval_ps: 1.0
+progress:
+  interval_seconds: 30
+
+output_dir_name: output
+ranking_table_filename: ranking_table.csv
+pose_manifest_filename: pose_manifest.csv
+best_complex_filename: best_complex.pdb
+best_protein_filename: best_protein.pdb
+best_ligand_filename: best_ligand.sdf

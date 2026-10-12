@@ -1,0 +1,49 @@
+# Poses must share receptor coordinates and contain explicit hydrogens.
+# Paths resolve relative to the submission working directory.
+version: 1
+name: pose-cleanup
+
+defaults:
+  backend: local
+  run_directory: runs/pose-cleanup
+  registry_path: runs/job_registry.sqlite
+  export_results: false
+
+stages:
+  - id: minimize
+    tool: md/minimize
+    config:
+      protein_pdb_path: receptor.pdb
+      ligand_path: poses.sdf
+      mode: ligand_only
+    scatter:
+      by: ligand_path
+      chunk_size: 1
+    outputs:
+      results: result_record
+      ligands: minimized_ligand
+
+  - id: collect
+    type: results.collect
+    inputs:
+      results: minimize.results
+    config:
+      metrics:
+        quality_passed: metrics.quality_passed
+        convergence: metrics.convergence_status
+        ligand_rmsd_angstrom: metrics.ligand_heavy_atom_rmsd_angstrom
+        minimized_ligand_file: paths.minimized_ligand
+
+  - id: accepted
+    type: filter.tabular
+    inputs:
+      table: collect.table
+    config:
+      filters:
+        - column: quality_passed
+          op: '=='
+          value: 1
+# Inspect rejected rows and detailed diagnostics; cleanup energy is not affinity.
+# When consuming an upstream poses.extract.poses artifact, replace ligand_path
+# with inputs: {ligand: extract.poses}. Core preserves its pose IDs in the
+# scatter manifest and joins them into the collected table automatically.

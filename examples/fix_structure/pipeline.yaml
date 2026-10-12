@@ -1,0 +1,19 @@
+version: 1
+name: prepare-protein
+stages:
+  - id: repair
+    tool: md/fix-structure
+    config:
+      input_pdb: data/protein.pdb
+      forcefields: [amber14-all.xml, amber14/tip3p.xml]
+      protonation_policy: preserve
+      termini_policy: charged
+    outputs:
+      protein: output_pdb
+  - id: cleanup
+    tool: md/minimize
+    inputs:
+      protein: repair.protein
+    config:
+      ligand_path: data/ligand.sdf
+      mode: ligand_only
