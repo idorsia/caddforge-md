@@ -1,0 +1,22 @@
+{
+  "modules": [
+    "cadd_md"
+  ],
+  "tests": [
+    "tests/test_extract_frames_workflow.py",
+    "tests/test_center_and_align_workflow.py",
+    "tests/test_plain_md_workflow.py",
+    "tests/test_plain_md_repeats.py",
+    "tests/test_cluster_representative_workflow.py",
+    "tests/test_grand_config.py",
+    "tests/test_grand_tool_plugin.py",
+    "tests/test_inducia_config.py",
+    "tests/test_inducia_tool_plugin.py",
+    "tests/test_openbpmd_input_policy.py",
+    "tests/test_openbpmd_ligand_contract.py",
+    "tests/test_openbpmd_structure_validation.py",
+    "tests/test_trajectory_common.py",
+    "tests/test_grand_imaging.py",
+    "tests/test_release_metadata.py"
+  ]
+}

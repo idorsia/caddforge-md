@@ -1863,3 +1863,17 @@ establish production sampling convergence, pose stability, or restored success
 on the original receptor systems. Separate generated tests cover protein states,
 disulfides, protected docking, ligand chemistry, large identifiers, and failure
 retention. The default CI suite excludes external/slow scientific tests.
+
+## Continuous integration and releases
+
+`.github/workflows/release.yml` builds a wheel and source archive, validates
+metadata, and tests the installed wheel on Linux with Python 3.10 and 3.12.
+The lightweight test selection is recorded in `scripts/ci_tests.json`;
+external scientific engines are validated separately.
+
+Pushing a matching `v*` release tag publishes the tested artifacts to PyPI.
+Branch pushes, pull requests and manual runs never publish. Configure a
+PyPI Trusted Publisher for the `idorsia` repository, `release.yml` workflow
+and `pypi` environment before pushing release tags. Runtime CADDForge
+dependencies must already be available publicly; publish core first,
+and publish docking/descriptors before MD.
