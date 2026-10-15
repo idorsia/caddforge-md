@@ -48,6 +48,7 @@ minimize = [
 test = [
   "hypothesis>=6.0",
   "pytest>=8.0",
+  "tomli>=2; python_version < '3.11'",
 ]
 gui = [
   "caddforge-gui>=0.2.0",

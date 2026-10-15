@@ -3,6 +3,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
+
 import pytest
 
 from caddforge.core.job import JobStatus
@@ -1227,7 +1232,6 @@ def test_nme_canonicalization_does_not_relax_handoff(tmp_path: Path, change: str
 
 
 def test_fix_structure_registration_and_cli(monkeypatch) -> None:
-    import tomllib
     from typer.testing import CliRunner
     from caddforge.cli.main import app
 

@@ -17,6 +17,7 @@
     "tests/test_openbpmd_structure_validation.py",
     "tests/test_trajectory_common.py",
     "tests/test_grand_imaging.py",
-    "tests/test_release_metadata.py"
+    "tests/test_release_metadata.py",
+    "tests/test_ci_runner.py"
   ]
 }

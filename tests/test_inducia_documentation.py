@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import re
-import tomllib
 from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 from typing import Any
 
 import pytest
@@ -250,4 +254,5 @@ def test_release_metadata_records_tag_derived_versioning() -> None:
     assert set(project["project"]["optional-dependencies"]["test"]) == {
         "hypothesis>=6.0",
         "pytest>=8.0",
+        "tomli>=2; python_version < '3.11'",
     }

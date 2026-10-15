@@ -24,7 +24,8 @@ def main() -> None:
     parser.add_argument("--core-source", type=Path, help="Core source for the bundle ownership test")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
+    metadata = tomllib.loads((root / "pyproject.toml").read_text())
+    project = metadata["project"]
     profile = json.loads((root / "scripts/ci_tests.json").read_text())
     env = dict(os.environ, MPLBACKEND="Agg", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
     env.pop("PYTHONPATH", None)
@@ -74,7 +75,12 @@ def main() -> None:
         # Only staged tests enter sys.path. Stable module names also let spawned
         # worker processes import fixtures, and tests can import shared test helpers.
         config = source / "ci-pytest.ini"
-        config.write_text("[pytest]\n", encoding="utf-8")
+        pytest_options = metadata.get("tool", {}).get("pytest", {}).get("ini_options", {})
+        markers = pytest_options.get("markers", [])
+        config.write_text(
+            "[pytest]\nmarkers =\n" + "".join(f"    {marker}\n" for marker in markers),
+            encoding="utf-8",
+        )
         subprocess.run([sys.executable, "-m", "pytest", "--import-mode=prepend", "-q",
                         "-c", str(config), *profile["tests"], *profile.get("options", [])],
                        cwd=source, env=env, check=True)

@@ -4,6 +4,11 @@ import gzip
 import json
 from pathlib import Path
 
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
+
 import numpy as np
 import pytest
 
@@ -148,7 +153,6 @@ def test_strict_quality_failure_still_publishes_finite_pose(workflow):
 
 
 def test_tool_entrypoint_and_example_are_discoverable(monkeypatch):
-    import tomllib
     import yaml
     from caddforge.plugins import get_tool
 

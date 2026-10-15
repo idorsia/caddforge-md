@@ -1869,7 +1869,9 @@ retention. The default CI suite excludes external/slow scientific tests.
 `.github/workflows/release.yml` builds a wheel and source archive, validates
 metadata, and tests the installed wheel on Linux with Python 3.10 and 3.12.
 The lightweight test selection is recorded in `scripts/ci_tests.json`;
-external scientific engines are validated separately.
+external scientific engines are validated separately. Python 3.10 tests use
+the conditional `tomli` backport from the `[test]` extra. The wheel test runner
+preserves the declared pytest markers while excluding checkout runtime sources.
 
 Pushing a matching `v*` release tag publishes the tested artifacts to PyPI.
 Branch pushes, pull requests and manual runs never publish. Configure a
