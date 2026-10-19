@@ -90,7 +90,7 @@ def test_pyproject_registers_entry_point_and_dependencies() -> None:
         "cadd_md.tool:InduciaTool"
     )
     dependencies = set(payload["project"]["dependencies"])
-    assert "caddforge-core>=0.21.0" in dependencies
+    assert "caddforge-core>=0.23.0" in dependencies
     assert "caddforge-descriptors>=0.8.0" in dependencies
     assert "caddforge-docking>=0.3.0" in dependencies
 

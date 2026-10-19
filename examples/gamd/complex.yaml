@@ -1,0 +1,18 @@
+complex_pdb_path: complex.pdb
+ligand_path: ligand.sdf
+lig_resname: LIG
+production_ns: 200
+trajectory_format: xtc
+repeats: 3
+seed: 42
+platform: CUDA
+backend: local
+analysis:
+  cvs:
+    - name: separation
+      kind: distance
+      selections: ["protein and name CA", "resname LIG and element C"]
+  profiles:
+    - name: separation
+      cvs: [separation]
+      edges: [[0, 0.5, 1, 1.5, 2, 2.5, 3, 4]]

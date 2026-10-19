@@ -21,6 +21,18 @@ def _write(path: Path, text: str = "x") -> Path:
     return path
 
 
+def _mock_scientific_workflow(monkeypatch: pytest.MonkeyPatch, backend_type: type) -> None:
+    """Keep real execution infrastructure while replacing scientific calculation."""
+
+    def run(self: PlainMDWorkflow, job: Job, context: Any = None) -> Result:
+        backend_type().submit(job, None)
+        return Result.from_dict(
+            json.loads((Path(job.run_directory) / "results/result_record.json").read_text())
+        )
+
+    monkeypatch.setattr(PlainMDWorkflow, "run", run)
+
+
 # ---------------------------------------------------------------------------
 # 1. Config validation tests (Req 1.1, 1.2, 1.3)
 # ---------------------------------------------------------------------------
@@ -166,17 +178,12 @@ class TestReplicaSubmission:
                 child_job.save_metadata(child_run_dir / "metadata.json")
                 return None
 
-        monkeypatch.setattr(
-            "cadd_md.plain_md.workflow.build_backend",
-            lambda *args, **kwargs: FakeBackend(),
-        )
+        _mock_scientific_workflow(monkeypatch, FakeBackend)
 
         result_job = wf.submit_prepared_job(job)
         return result_job, run_dir
 
-    def test_creates_3_child_jobs_with_distinct_seeds(
-        self, tmp_path: Path, monkeypatch
-    ) -> None:
+    def test_creates_3_child_jobs_with_distinct_seeds(self, tmp_path: Path, monkeypatch) -> None:
         """Repeats=3 creates 3 child jobs each with a distinct seed."""
         job, run_dir = self._run_replicas(tmp_path, monkeypatch)
 
@@ -187,9 +194,7 @@ class TestReplicaSubmission:
         assert len(seeds) == 3
         assert len(set(seeds)) == 3  # all distinct
 
-    def test_child_replica_directories_created(
-        self, tmp_path: Path, monkeypatch
-    ) -> None:
+    def test_child_replica_directories_created(self, tmp_path: Path, monkeypatch) -> None:
         """Each child gets its own replica_N directory (single-digit for 3 replicas)."""
         job, run_dir = self._run_replicas(tmp_path, monkeypatch)
 
@@ -203,7 +208,7 @@ class TestReplicaSubmission:
         """Parent metadata has job_kind, repeats, seeds, child_job_ids."""
         job, run_dir = self._run_replicas(tmp_path, monkeypatch)
 
-        assert job.metadata["job_kind"] == "repeat_parent"
+        assert job.metadata["job_kind"] == "execution_graph"
         assert job.metadata["repeats"] == 3
         assert len(job.metadata["seeds"]) == 3
         assert len(job.metadata["child_job_ids"]) == 3
@@ -280,10 +285,7 @@ class TestAggregationAllSuccess:
                 child_job.save_metadata(child_run_dir / "metadata.json")
                 return None
 
-        monkeypatch.setattr(
-            "cadd_md.plain_md.workflow.build_backend",
-            lambda *args, **kwargs: FakeBackend(),
-        )
+        _mock_scientific_workflow(monkeypatch, FakeBackend)
 
         result_job = wf.submit_prepared_job(job)
         return result_job, run_dir
@@ -301,9 +303,7 @@ class TestAggregationAllSuccess:
         assert result_data["metrics"]["repeats_total"] == 3
         assert result_data["metrics"]["repeats_completed"] == 3
 
-    def test_replicas_manifest_exists_with_3_entries(
-        self, tmp_path: Path, monkeypatch
-    ) -> None:
+    def test_replicas_manifest_exists_with_3_entries(self, tmp_path: Path, monkeypatch) -> None:
         """replicas_manifest.json has 3 entries."""
         job, run_dir = self._run_all_success(tmp_path, monkeypatch)
         manifest_path = run_dir / "results" / "replicas_manifest.json"
@@ -388,10 +388,7 @@ class TestAggregationPartialFailure:
                 child_job.save_metadata(child_run_dir / "metadata.json")
                 return None
 
-        monkeypatch.setattr(
-            "cadd_md.plain_md.workflow.build_backend",
-            lambda *args, **kwargs: FakeBackend(),
-        )
+        _mock_scientific_workflow(monkeypatch, FakeBackend)
 
         result_job = wf.submit_prepared_job(job)
         return result_job, run_dir
@@ -461,10 +458,7 @@ class TestDirectoryStructure:
                 child_job.save_metadata(child_run_dir / "metadata.json")
                 return None
 
-        monkeypatch.setattr(
-            "cadd_md.plain_md.workflow.build_backend",
-            lambda *args, **kwargs: FakeBackend(),
-        )
+        _mock_scientific_workflow(monkeypatch, FakeBackend)
 
         wf.submit_prepared_job(job)
 
@@ -506,10 +500,7 @@ class TestDirectoryStructure:
                 child_job.save_metadata(child_run_dir / "metadata.json")
                 return None
 
-        monkeypatch.setattr(
-            "cadd_md.plain_md.workflow.build_backend",
-            lambda *args, **kwargs: FakeBackend(),
-        )
+        _mock_scientific_workflow(monkeypatch, FakeBackend)
 
         wf.submit_prepared_job(job)
 
@@ -518,9 +509,7 @@ class TestDirectoryStructure:
             expected_name = f"replica_{i:02d}"
             assert (run_dir / expected_name).exists(), f"{expected_name} should exist"
 
-    def test_child_dirs_have_config_and_metadata(
-        self, tmp_path: Path, monkeypatch
-    ) -> None:
+    def test_child_dirs_have_config_and_metadata(self, tmp_path: Path, monkeypatch) -> None:
         """Each child dir has config.json and metadata.json."""
         system_pdb = _write(tmp_path / "system.pdb", "ATOM\n")
         run_dir = tmp_path / "runs" / "structure_test"
@@ -554,10 +543,7 @@ class TestDirectoryStructure:
                 child_job.save_metadata(child_run_dir / "metadata.json")
                 return None
 
-        monkeypatch.setattr(
-            "cadd_md.plain_md.workflow.build_backend",
-            lambda *args, **kwargs: FakeBackend(),
-        )
+        _mock_scientific_workflow(monkeypatch, FakeBackend)
 
         wf.submit_prepared_job(job)
 

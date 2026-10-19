@@ -5,6 +5,7 @@ from .cluster_representative import ClusterRepresentativeConfig, ClusterRepresen
 from .extract_frames import ExtractFramesConfig, ExtractFramesWorkflow
 from .openbpmd import OpenBPMDConfig, OpenBPMDWorkflow
 from .plain_md import PlainMDConfig, PlainMDWorkflow
+from .gamd import GaMDConfig, GaMDWorkflow
 from .tool import (
     CenterAndAlignTool,
     ClusterRepresentativeTool,
@@ -14,6 +15,8 @@ from .tool import (
 )
 
 __all__ = [
+    "GaMDConfig",
+    "GaMDWorkflow",
     "CenterAndAlignConfig",
     "CenterAndAlignWorkflow",
     "CenterAndAlignTool",

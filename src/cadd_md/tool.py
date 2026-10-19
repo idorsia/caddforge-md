@@ -13,6 +13,37 @@ from .openbpmd.workflow import OpenBPMDConfig, OpenBPMDWorkflow
 from .fix_structure.workflow import FixStructureConfig, FixStructureWorkflow
 from .plain_md.workflow import PlainMDConfig, PlainMDWorkflow
 from .minimize import MinimizeConfig, MinimizeWorkflow
+from .gamd import GaMDConfig, GaMDWorkflow
+
+
+class GaMDTool(ToolPlugin):
+    """NVT GaMD with explicit chemistry, independent replicas and reweighting."""
+    section = "md"
+    name = "gamd"
+    config_cls = GaMDConfig
+    workflow_cls = GaMDWorkflow
+    input_ports = (
+        InputPort("protein", ArtifactKind.PROTEIN_STRUCTURE, "protein_pdb_path", required=False),
+        InputPort("complex", ArtifactKind.COMPLEX_STRUCTURE, "complex_pdb_path", required=False),
+        InputPort("ligand", ArtifactKind.MOLECULE_COLLECTION, "ligand_path", required=False),
+    ) + tuple(InputPort(name, ArtifactKind.FILE, field, required=False) for name, field in (
+        ("protein_states", "protein_states_path"), ("protein_links", "protein_links_path"),
+        ("ligand_atom_map", "ligand_atom_map_path"), ("amber_topology", "amber_topology_path"),
+        ("amber_coordinates", "amber_coordinates_path"), ("amber_mapping", "amber_mapping_path"),
+        ("source_result", "source_result_path")))
+    output_ports = (
+        OutputPort("result_record", ArtifactKind.FILE, "result_record"),
+        OutputPort("replicas_manifest", ArtifactKind.TABULAR_SCORES, "replicas_manifest", required=False),
+        OutputPort("trajectories", ArtifactKind.FILE, "replicas_manifest", path_collection_column="trajectory", required=False),
+        OutputPort("topologies", ArtifactKind.FILE, "replicas_manifest", path_collection_column="topology", required=False),
+        OutputPort("bias_tables", ArtifactKind.FILE, "replicas_manifest", path_collection_column="bias", required=False),
+        OutputPort("analysis", ArtifactKind.FILE, "analysis", required=False),
+        OutputPort("analysis_manifest", ArtifactKind.FILE, "analysis_manifest", required=False),
+        OutputPort("trajectory", ArtifactKind.FILE, "trajectory", required=False),
+        OutputPort("topology", ArtifactKind.FILE, "topology", required=False),
+        OutputPort("trajectory_manifest", ArtifactKind.TABULAR_SCORES, "trajectory_manifest", required=False),
+        OutputPort("amber_topology", ArtifactKind.FILE, "amber_topology", required=False),
+    )
 
 
 class MinimizeTool(ToolPlugin):

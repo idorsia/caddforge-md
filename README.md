@@ -1,7 +1,9 @@
 # CADDForge MD Plugin
 
 Install this plugin with `python -m pip install caddforge-md`. It depends directly
-on `caddforge-core>=0.21.0`; Python imports and CLI commands still use `caddforge`.
+on `caddforge-core>=0.23.0` in the source targeting MD `0.14.0`; Python imports
+and CLI commands still use `caddforge`. The currently published MD `0.13.0`
+requires core `>=0.21.0` and does not contain GaMD.
 For the complete public toolbox, including user-facing extras, install
 `python -m pip install caddforge`. When migrating an existing environment, uninstall
 the former `caddforge` core distribution before installing renamed core and updated plugins.
@@ -13,6 +15,7 @@ the former `caddforge` core distribution before installing renamed core and upda
 - [`center-and-align`](#tool-center-and-align)
 - [`extract-frames`](#tool-extract-frames)
 - [`cluster-representative`](#tool-cluster-representative)
+- [`gamd`](#tool-gamd)
 - [`plain-md`](#tool-plain-md)
 - [`openbpmd`](#tool-openbpmd)
 - [`grand`](#tool-grand)
@@ -857,6 +860,37 @@ existing roles. The new `representatives` port exposes the CSV table; `complexes
 configuration field with `chunk_size: 1` to process one medoid per job. Protein and ligand
 collections are empty when their exports are not configured.
 
+## Tool: `gamd`
+
+Gaussian accelerated MD for solvated proteins and noncovalent protein–ligand
+complexes, with native Amber ff19SB/GAFF2-AM1BCC/OPC preparation, independent
+replicas, a conventional NPT volume pilot followed by fixed-volume GaMD, and
+frame-aligned reweighting. CLI, Python and pipeline interfaces are available.
+
+Chemical preparation runs once in the pilot. Replicas import its verified Amber
+parameters and pre-dynamics coordinates, then independently minimize, equilibrate
+and calibrate their boosts. AM1-BCC charge fitting is not repeated per replica.
+
+`caddforge logs <parent-job-id> -f` combines all stage logs with timestamped
+progress and phase-local ETAs. The parent result includes topology files, the
+complete concatenated production trajectory and replica-boundary metadata.
+`trajectory_format: xtc` is the default for replica and combined exports;
+set `trajectory_format: dcd` to select DCD instead. Full-precision chunks remain
+the source for reweighting, independent of the exchange format.
+Analysis exports raw CV time traces even when reweighted profiles lack support.
+
+```bash
+caddforge show-config md gamd
+caddforge run md gamd --config examples/gamd/complex.yaml
+```
+
+Install the `gamd` extra plus AmberTools. `production_ns` is required;
+`repeats` and `seed` control independent runs. See the [protocol, examples,
+restart contract and scientific qualification limits](examples/gamd/README.md).
+This feature targets unreleased MD 0.14.0 and core 0.23.0; released bundle pins
+are unchanged. The implementation tests do not establish target-system
+convergence or quantitative free-energy accuracy.
+
 ## Tool: `plain-md`
 
 ### What it does
@@ -1015,6 +1049,11 @@ For each run, artifacts are written under `runs/<date>/<job-id>/`:
   - exposes `prepared_structure`, `minimized_structure`, `trajectory`, `checkpoint`, and
     `output_dir` as pipeline-ready result paths
 - `stdout.log` / `stderr.log`: command and runtime logs
+
+Repeat jobs in the unreleased 0.14.0 source use core's shared execution graph.
+Slurm submits all children and an explicit all-done finalizer; local execution
+uses one serial, optionally detached coordinator. Parent results are published
+without requiring a status query.
 
 ## Tool: `openbpmd`
 

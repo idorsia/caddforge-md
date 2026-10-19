@@ -1,0 +1,11 @@
+# Scientific starting template; inspect chemistry and sampling diagnostics.
+protein_pdb_path: protein.pdb
+production_ns: 200
+trajectory_format: xtc
+repeats: 3
+seed: 42
+platform: CUDA
+backend: local
+analysis:
+  cvs: []
+  profiles: []

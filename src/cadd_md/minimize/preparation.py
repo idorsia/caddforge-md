@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import logging
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +47,8 @@ from .config import MinimizeConfig, PreparedAmberMapping
 from .inputs import InputComplex, ION_NAMES, read_inputs
 from .validation import PreparedComplex, coordinate_mapping, validate_prepared
 
+logger = logging.getLogger(__name__)
+
 
 class CommandRunner:
     """Retain every external command and its logs, including failed commands."""
@@ -78,6 +82,8 @@ class CommandRunner:
             str(binary_dir) + os.pathsep + environment.get("PATH", os.defpath)
         )
         environment.setdefault("AMBERHOME", str(binary_dir.parent))
+        started = time.monotonic()
+        logger.info("Amber preparation: starting %s (%s)", label, command[0])
         try:
             with stdout.open("w") as out, stderr.open("w") as err:
                 result = subprocess.run(
@@ -93,6 +99,7 @@ class CommandRunner:
                     f"{command[0]} failed ({result.returncode}); inspect {stdout} and {stderr}"
                 )
             entry["status"] = "completed"
+            logger.info("Amber preparation: completed %s in %.1fs", label, time.monotonic() - started)
         except Exception as error:
             entry.update(status="failed", error=str(error))
             raise
@@ -134,6 +141,10 @@ def _automatic(
     directory: Path,
     summary: dict[str, Any],
     summary_path: Path,
+    *,
+    protein_forcefield: str = "ff14SB",
+    water_forcefield: str = "tip3p",
+    solvent_padding_angstrom: float | None = None,
 ) -> tuple[Path, Path, list[int]]:
     states, links = _protein_records(config, inputs)
     if any(link.kind != "disulfide" for link in links.links):
@@ -175,9 +186,9 @@ def _automatic(
     write_record(directory / "protein_states.json", states)
     write_record(directory / "protein_links.json", links)
     lines = [
-        "source leaprc.protein.ff14SB",
+        f"source leaprc.protein.{protein_forcefield}",
         "source leaprc.gaff2",
-        "source leaprc.water.tip3p",
+        f"source leaprc.water.{water_forcefield}",
         "set default PBRadii mbondi2",
         f"PROT = loadpdb {leap_path(protein_output)}",
     ]
@@ -259,6 +270,8 @@ def _automatic(
     lines.extend(
         [
             f"COMPLEX = combine {{ {' '.join(units)} }}",
+            *([f"solvatebox COMPLEX OPCBOX {solvent_padding_angstrom}"]
+              if solvent_padding_angstrom is not None else []),
             "check COMPLEX",
             f"saveamberparm COMPLEX {leap_path(topology)} {leap_path(coordinates)}",
             "quit",

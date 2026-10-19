@@ -1,0 +1,9 @@
+name: gamd-complex
+defaults:
+  backend: slurm
+stages:
+  - id: sampling
+    tool: md/gamd
+    config: complex.yaml
+    # The declared tool ports expose sampling.result_record,
+    # sampling.replicas_manifest, sampling.trajectories and sampling.analysis.

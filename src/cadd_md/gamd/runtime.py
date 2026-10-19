@@ -1,0 +1,302 @@
+"""Scratch-local execution with the shared resilient synchronization helpers."""
+
+from __future__ import annotations
+
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+import csv
+import json
+import logging
+from pathlib import Path
+import shutil
+import time
+from typing import Any, Callable, TypeVar
+from uuid import uuid4
+
+from caddforge.core.artifact_sync import ArtifactSyncQueue, ArtifactSyncReport
+from caddforge.core.filesystem import copy_verified
+from caddforge.core.log_sync import LogSync
+from caddforge.core.job_logs import worker_logging
+from caddforge.core.runtime_context import RuntimeContext
+
+from .config import GaMDConfig
+from .preparation import atomic_json
+
+T = TypeVar("T")
+
+
+class RuntimeFiles:
+    """Keep simulation I/O local; publish closed artifacts without blocking MD."""
+
+    journals = {
+        "committed.json",
+        "pilot_progress.json",
+        "simulation.json",
+        "preparation_summary.json",
+    }
+
+    def __init__(self, config: GaMDConfig, context: RuntimeContext, job_id: str) -> None:
+        self.config, self.context = config, context
+        self.output = context.results_dir / "gamd"
+        self.work = (
+            context.scratch_subdir(f"gamd_{job_id}") if context.allocated_runtime else self.output
+        )
+        self.remote = self.work != self.output
+        self.queue = ArtifactSyncQueue(interval_seconds=config.result_sync_interval_seconds)
+        self._seen: dict[Path, tuple[int, int]] = {}
+        self._data_targets: set[Path] = set()
+        self._journal_targets: set[Path] = set()
+        self._staged: dict[Path, Path] = {}
+        self._public_aliases: dict[Path, Path] = {}
+        self._stack = ExitStack()
+        self._report: ArtifactSyncReport | None = None
+        self.guard = context.scratch_dir / ".caddforge-retain"
+        self.text_sync: LogSync
+        self.progress_sync: LogSync
+
+    def __enter__(self) -> "RuntimeFiles":
+        self.work.mkdir(parents=True, exist_ok=True)
+        # Preserve scratch on every abnormal exit, including failures while
+        # writing shared metadata. Clear only after verified final persistence.
+        if self.remote:
+            self.context.retain_scratch(
+                "GaMD artifacts or framework metadata are not fully persisted"
+            )
+        logs = self.work if self.remote else self.context.run_dir
+        stdout, stderr = logs / "stdout.log", logs / "stderr.log"
+        stdout.touch(exist_ok=True)
+        stderr.touch(exist_ok=True)
+        self._stack.enter_context(
+            redirect_stdout(self._stack.enter_context(stdout.open("a", buffering=1)))
+        )
+        self._stack.enter_context(
+            redirect_stderr(self._stack.enter_context(stderr.open("a", buffering=1)))
+        )
+        self.text_sync = LogSync(
+            sources=[stdout, stderr],
+            destinations=[self.context.stdout_path, self.context.stderr_path],
+            interval_seconds=self.config.log_sync_interval_seconds,
+        )
+        self.progress_sync = LogSync(
+            sources=[
+                self.work / "simulation/progress.json",
+                self.work / "preparation/preparation_summary.json",
+            ],
+            destinations=[self.output / "progress.json", self.output / "preparation_progress.json"],
+            interval_seconds=self.config.log_sync_interval_seconds,
+            atomic=True,
+        )
+        self._stack.enter_context(self.text_sync)
+        self._stack.enter_context(self.progress_sync)
+        self._stack.enter_context(
+            worker_logging(
+                "cadd_md", self._stack.enter_context(stdout.open("a", buffering=1)),
+                heartbeat_seconds=self.config.log_sync_interval_seconds,
+            )
+        )
+        logging.getLogger(__name__).info("GaMD runtime work directory: %s", self.work)
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        try:
+            self._report = self.queue.finalize()
+        finally:
+            self._stack.close()
+
+    def retry_read(self, operation: Callable[[], T]) -> T:
+        """Bounded startup/stage-in retry; unavailable inputs cannot be simulated."""
+        for attempt in range(self.config.input_retry_attempts):
+            try:
+                return operation()
+            except OSError:
+                if attempt + 1 == self.config.input_retry_attempts:
+                    raise
+                time.sleep(min(self.config.input_retry_delay_seconds * 2**attempt, 30.0))
+        raise AssertionError("unreachable")
+
+    def stage_file(self, source: Path) -> Path:
+        """Copy an input once; future calculations need no reads from its share."""
+        source = Path(source)
+        if not self.remote:
+            return source
+        if source not in self._staged:
+            target = self.work / ".inputs" / uuid4().hex / source.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            self.retry_read(lambda: copy_verified(source, target))
+            self._staged[source] = target
+        return self._staged[source]
+
+    def stage_config(self, *, scientific_inputs: bool = True) -> GaMDConfig:
+        """Stage scientific path inputs while preserving persisted configuration."""
+        from caddforge.config import BaseConfig
+
+        config = self.config.model_copy(deep=True)
+        for name in type(config).model_fields:
+            value = getattr(config, name)
+            if scientific_inputs and (
+                name not in BaseConfig.model_fields
+                and name != "source_result_path"
+                and isinstance(value, Path)
+            ):
+                setattr(config, name, self.stage_file(value))
+        config.analysis.external_tables = [
+            self.stage_file(p) for p in config.analysis.external_tables
+        ]
+        for cv in config.analysis.cvs:
+            if cv.reference_path is not None:
+                cv.reference_path = self.stage_file(cv.reference_path)
+        return config
+
+    def stage_analysis(self, source: Path) -> Path:
+        """Stage only the lossless frames/bias/topology needed by reanalysis."""
+        if not self.remote:
+            return source
+        source = Path(source)
+        staged = self.stage_file(source)
+        if source.suffix == ".csv":
+            with staged.open() as handle:
+                rows = list(csv.DictReader(handle))
+            if not rows:
+                raise ValueError("Analysis input manifest is empty")
+            for row in rows:
+                row["simulation_record"] = str(self.stage_analysis(Path(row["simulation_record"])))
+            target = staged.with_name("analysis-input.csv")
+            with target.open("w", newline="") as handle:
+                writer = csv.DictWriter(handle, list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            return target
+        payload = json.loads(staged.read_text())
+        if "paths" in payload:
+            paths = payload["paths"]
+            return self.stage_analysis(
+                Path(paths.get("replicas_manifest") or paths["simulation_record"])
+            )
+        filenames = {payload["topology"]}
+        for chunk in payload["chunks"]:
+            if "positions" in chunk:
+                filenames.update((chunk["positions"], chunk["bias"]))
+        for filename in filenames:
+            self.retry_read(
+                lambda name=filename: copy_verified(source.parent / name, staged.parent / name)
+            )
+            self._public_aliases[staged.parent / filename] = source.parent / filename
+        return staged
+
+    def public_value(self, value: Any) -> Any:
+        """Translate runtime paths in results/reports back to persistent inputs/outputs."""
+        if isinstance(value, dict):
+            return {self.public_value(k): self.public_value(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.public_value(v) for v in value]
+        if isinstance(value, (Path, str)):
+            aliases = {str(v): str(k) for k, v in self._staged.items()}
+            aliases.update({str(k): str(v) for k, v in self._public_aliases.items()})
+            original = aliases.get(str(value))
+            if original is not None:
+                return Path(original) if isinstance(value, Path) else original
+            text = str(value)
+            prefix = str(self.work) + "/"
+            if text.startswith(prefix) and "/.inputs/" not in text:
+                result = str(self.output) + "/" + text[len(prefix) :]
+                return Path(result) if isinstance(value, Path) else result
+        return value
+
+    def publish(self, *, final: bool = False, files: list[Path] | None = None) -> None:
+        """Queue immutable files then versioned manifest snapshots, using only local I/O."""
+        if not self.remote:
+            return
+        files = [
+            p
+            for p in (self.work.rglob("*") if files is None or final else files)
+            if p.is_file()
+            and not any(part.startswith(".") for part in p.relative_to(self.work).parts)
+            and not (
+                p.parent == self.work and p.name in {"stdout.log", "stderr.log", "recovery.json"}
+            )
+            and p.name != "progress.json"
+            and (
+                final
+                or p.name
+                not in {"trajectory.dcd", "trajectory.xtc", "bias.csv", "simulation.json", "production_system.xml"}
+            )
+            and not p.name.endswith(".pending")
+        ]
+        priority = {
+            "preparation_summary.json": 1,
+            "committed.json": 2,
+            "pilot_progress.json": 2,
+            "simulation.json": 3,
+        }
+        files.sort(key=lambda p: priority.get(p.name, 0))
+        preparation = self.work / "preparation/preparation_summary.json"
+        commit = self.work / "simulation/committed.json"
+        dependencies: set[Path] = set(self._data_targets)
+        for path in files:
+            target = self.output / path.relative_to(self.work)
+            stat = path.stat()
+            signature = (stat.st_size, stat.st_mtime_ns)
+            if self._seen.get(path) != signature:
+                immutable = path.suffix in {".npy", ".chk", ".dcd", ".xtc"} or path.name.startswith(
+                    "chunk-"
+                )
+                required = list(dependencies) if path.name in self.journals else []
+                if (
+                    path.name in {"committed.json", "pilot_progress.json", "simulation.json"}
+                    and (self.output / preparation.relative_to(self.work)) in self._seen_targets()
+                ):
+                    required.append(self.output / preparation.relative_to(self.work))
+                if (
+                    path.name == "simulation.json"
+                    and (self.output / commit.relative_to(self.work)) in self._seen_targets()
+                ):
+                    required.append(self.output / commit.relative_to(self.work))
+                if immutable:
+                    self.queue.enqueue_files([(path, target)], depends_on=required)
+                else:
+                    self.queue.enqueue_snapshot(
+                        path,
+                        target,
+                        snapshot_directory=self.work / ".snapshots",
+                        depends_on=required,
+                    )
+                self._seen[path] = signature
+                if path.name in self.journals:
+                    self._journal_targets.add(target)
+            if path.name not in self.journals:
+                dependencies.add(target)
+                self._data_targets.add(target)
+
+    def _seen_targets(self) -> set[Path]:
+        """Return the registered journal destinations without accessing the share."""
+        return self._journal_targets
+
+    def remap_reports(self) -> None:
+        """Keep exported analysis table paths valid after scratch is removed."""
+        for path in self.work.rglob("analysis*.json"):
+            if any(part.startswith(".") for part in path.relative_to(self.work).parts):
+                continue
+            atomic_json(path, self.public_value(json.loads(path.read_text())))
+
+    def sync_report(self) -> dict[str, Any]:
+        """Describe unresolved publication without hiding its recoverable sources."""
+        report = self._report or self.queue.report
+        return {
+            "complete": report.complete,
+            "pending": [
+                {
+                    "source": str(p.source),
+                    "destination": str(p.destination),
+                    "error": p.error,
+                    "depends_on": [str(d) for d in p.depends_on],
+                }
+                for p in report.pending
+            ],
+            "logs_complete": self.text_sync.report.complete,
+            "progress_complete": self.progress_sync.report.complete,
+        }
+
+    def release(self) -> None:
+        """Allow backend cleanup only after final persistence is confirmed."""
+        if self.remote:
+            self.context.request_scratch_cleanup()
+            shutil.rmtree(self.work / ".snapshots", ignore_errors=True)

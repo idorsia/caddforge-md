@@ -18,6 +18,12 @@
     "tests/test_trajectory_common.py",
     "tests/test_grand_imaging.py",
     "tests/test_release_metadata.py",
-    "tests/test_ci_runner.py"
+    "tests/test_ci_runner.py",
+    "tests/test_gamd_config.py",
+    "tests/test_gamd_science.py",
+    "tests/test_gamd_analysis.py",
+    "tests/test_gamd_execution.py",
+    "tests/test_gamd_trajectory.py",
+    "tests/test_gamd_runtime.py"
   ]
 }

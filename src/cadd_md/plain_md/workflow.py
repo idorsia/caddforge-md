@@ -31,7 +31,11 @@ from caddforge.core.job_registry import record_job, update_status
 from caddforge.core.result import Result
 
 from .seed_gen import generate_replica_seeds
-from caddforge.core.runtime_context import RuntimeContext, context_from_job, invoke_with_optional_context
+from caddforge.core.runtime_context import (
+    RuntimeContext,
+    context_from_job,
+    invoke_with_optional_context,
+)
 from caddforge.core.workflow import Workflow
 
 logger = logging.getLogger(__name__)
@@ -91,16 +95,26 @@ class PlainMDConfig(BaseConfig):
 
     trajectory_filename: str = Field(default="traj.xtc", description="Trajectory filename.")
     report_interval: int = Field(default=10000, gt=0, description="Reporter interval in MD steps.")
-    checkpoint_interval: int = Field(default=5000, gt=0, description="Checkpoint interval in MD steps.")
-    output_dir_name: str = Field(default="output", description="Directory under results/ for MD outputs.")
+    checkpoint_interval: int = Field(
+        default=5000, gt=0, description="Checkpoint interval in MD steps."
+    )
+    output_dir_name: str = Field(
+        default="output", description="Directory under results/ for MD outputs."
+    )
 
     forcefields: list[str] = Field(
         default_factory=list,
         description="OpenMM force fields. Defaults to Amber ff14SB/TIP3P plus phospho/multivalent ion XMLs.",
     )
     seed: int | None = Field(default=None, description="Optional random seed.")
-    repeats: int = Field(default=1, ge=1, description="Number of independent simulation replicas to run with distinct seeds.")
-    checkpoint_path: Path | None = Field(default=None, description="Optional checkpoint used to resume.")
+    repeats: int = Field(
+        default=1,
+        ge=1,
+        description="Number of independent simulation replicas to run with distinct seeds.",
+    )
+    checkpoint_path: Path | None = Field(
+        default=None, description="Optional checkpoint used to resume."
+    )
     original_trajectory_path: Path | None = Field(
         default=None,
         description="Optional trajectory to copy into the job output directory before appending on checkpoint resume.",
@@ -310,163 +324,66 @@ class PlainMDWorkflow(Workflow):
         backend_options: BackendOptions | None = None,
         runtime_input_ports: tuple[InputPort, ...] = (),
     ) -> Job:
-        """Submit multiple replica jobs and aggregate results.
+        """Build independent repeats and use the shared explicit graph lifecycle."""
+        from caddforge.core.task_graph import Task, submit_task_graph
 
-        Orchestrates parallel replica submission by generating unique seeds,
-        creating per-replica child workflows, submitting them all to the backend,
-        then polling (for Slurm) and aggregating results.
-
-        Args:
-            job: Parent job that will track all replica children.
-            emit: Optional callback for progress messages.
-            submission_cwd: Working directory context for submission.
-            local_async: Whether to use async local mode.
-            backend_options: Backend-specific options.
-
-        Returns:
-            Job: The parent job with updated metadata and status.
-        """
         run_dir = Path(job.run_directory).resolve()
         seeds = generate_replica_seeds(self.config.seed, self.config.repeats)
         pad_width = len(str(self.config.repeats - 1))
-
-        # Set parent metadata
-        job.metadata["job_kind"] = "repeat_parent"
-        job.metadata["repeats"] = self.config.repeats
-        job.metadata["seeds"] = seeds
-        job.metadata["child_job_ids"] = []
-        job.save_metadata(run_dir / "metadata.json")
-        record_job(job, registry_path=self.config.registry_path)
-
-        # Build backend for child submissions
-        backend = build_backend(
-            job.backend,
-            self.config,
-            options=backend_options,
-            local_async=local_async,
-        )
-
-        child_jobs: list[Job] = []
-        handles = []
-        failed_submissions: list[dict] = []
-
+        job.metadata.update(repeats=self.config.repeats, seeds=seeds)
+        tasks = []
         for i, seed in enumerate(seeds):
-            replica_dir = run_dir / f"replica_{i:0{pad_width}d}"
-
-            # Deep copy config with per-replica overrides
-            child_config = self.config.model_copy(deep=True)
-            child_config.seed = seed
-            child_config.repeats = 1
-            child_config.run_directory = replica_dir
-            child_config.registry_path = self.config.registry_path
-
+            child_config = self.config.model_copy(
+                deep=True,
+                update={
+                    "seed": seed,
+                    "repeats": 1,
+                    "backend": job.backend,
+                    "run_directory": run_dir / f"replica_{i:0{pad_width}d}",
+                },
+            )
             child_wf = PlainMDWorkflow(child_config)
             child_job = child_wf.prepare_job()
+            child_job.metadata.update(parent_job_id=job.id, replica_index=i, seed=seed)
+            tasks.append(
+                Task(child_job, child_config, child_wf.run, input_ports=runtime_input_ports)
+            )
+        return submit_task_graph(
+            job,
+            tasks,
+            Task(
+                job,
+                self.config,
+                self._finalize_repeat_job,
+                dependencies=tuple(task.job for task in tasks),
+                require_success=False,
+            ),
+            backend_options=backend_options,
+            local_async=local_async,
+            emit=emit,
+        )
 
-            # Set child job backend and metadata
-            child_job.backend = job.backend
-            child_job.metadata["parent_job_id"] = job.id
-            child_job.metadata["replica_index"] = i
-            child_job.metadata["seed"] = seed
-            child_job.save_metadata(replica_dir / "metadata.json")
-            record_job(child_job, registry_path=self.config.registry_path)
+    def _finalize_repeat_job(self, job: Job, context: RuntimeContext | None = None) -> Result:
+        """Collect repeat results; the shared worker publishes the parent outcome."""
+        import json
+        from caddforge.core.task_graph import aggregate_repeat_results
 
-            try:
-                run_callable = prepare_runtime_callable(
-                    child_wf.run,
-                    child_config,
-                    runtime_input_ports,
-                    backend_name=job.backend,
-                    slurm_nodes=(backend_options.slurm_nodes if backend_options else None),
-                )
-                handle = backend.submit(child_job, run_callable)
-                handles.append(handle)
-                child_jobs.append(child_job)
-            except Exception as exc:
-                logger.error(
-                    "Failed to submit replica %d (job %s): %s", i, child_job.id, exc
-                )
-                failed_submissions.append(
-                    {"replica_index": i, "job_id": child_job.id, "error": str(exc)}
-                )
-                child_job.status = JobStatus.FAILED
-                child_job.save_metadata(replica_dir / "metadata.json")
-                child_jobs.append(child_job)
-                handles.append(None)
-
-            if emit is not None:
-                slurm_id = getattr(handles[-1], "slurm_job_id", None) if handles[-1] else None
-                emit(f"Replica {i} submitted (job {child_job.id}, slurm={slurm_id})")
-
-        # Record child IDs on parent and mark as running
-        job.metadata["child_job_ids"] = [j.id for j in child_jobs]
-        if failed_submissions:
-            job.metadata["failed_submissions"] = failed_submissions
-        job.status = JobStatus.RUNNING
-        job.started_at = datetime.now().astimezone()
-        job.save_metadata(run_dir / "metadata.json")
-        record_job(job, registry_path=self.config.registry_path)
-
-        # For Slurm backend, return immediately — children run asynchronously.
-        # Aggregation happens lazily via refresh_repeat_parent_status() when the
-        # user queries the parent job and all children have reached terminal status.
-        if job.backend == "slurm":
-            if emit is not None:
-                emit(f"All {len(child_jobs)} replicas submitted to Slurm.")
-                emit(f"Parent job: {job.id}")
-                emit("Use `caddforge status` and `caddforge logs` to track progress.")
-            return job
-
-        # For local backend, results are already available — aggregate now.
-        self._aggregate_results(job, child_jobs, seeds, run_dir)
-        return job
-
-    def _poll_children(
-        self,
-        child_jobs: list[Job],
-        backend,
-        handles: list,
-        poll_interval: int = 30,
-    ) -> None:
-        """Block until all child jobs reach a terminal status.
-
-        Loops until every child job has reached COMPLETED, FAILED, or CANCELLED.
-        Skips children whose handles are None (failed submissions) or that already
-        have a terminal status.
-
-        Args:
-            child_jobs: List of child Job instances to monitor.
-            backend: Backend instance for querying status.
-            handles: List of backend handles (may contain None for failed submissions).
-            poll_interval: Seconds between polling cycles.
-        """
-        terminal_statuses = {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED}
-
-        while True:
-            all_terminal = True
-            for i, (child_job, handle) in enumerate(zip(child_jobs, handles)):
-                # Skip children with no handle (failed submissions)
-                if handle is None:
-                    continue
-                # Skip children already in a terminal state
-                if child_job.status in terminal_statuses:
-                    continue
-
-                all_terminal = False
-                new_status = backend.query_status(handle)
-                if new_status != child_job.status:
-                    child_job.status = new_status
-                    logger.info(
-                        "Replica %d (job %s) status: %s",
-                        i,
-                        child_job.id,
-                        new_status.value,
-                    )
-
-            if all_terminal:
-                break
-
-            time.sleep(poll_interval)
+        children = [
+            Job.from_metadata_dict(json.loads((Path(path) / "metadata.json").read_text()))
+            for path in job.metadata["child_run_directories"].values()
+        ]
+        return aggregate_repeat_results(
+            job,
+            children,
+            job.metadata["seeds"],
+            registry_path=self.config.registry_path,
+            output_dir_name=self.config.output_dir_name,
+            persist=False,
+            metrics={
+                "simulation_time_ns": self.config.simulation_time_ns,
+                "total_steps": self._total_steps(),
+            },
+        )
 
     def _aggregate_results(
         self,
@@ -475,112 +392,19 @@ class PlainMDWorkflow(Workflow):
         seeds: list[int],
         run_dir: Path,
     ) -> None:
-        """Collect child results and produce the parent Result.
+        """Collect repeats through the shared core lifecycle implementation."""
+        from caddforge.core.task_graph import aggregate_repeat_results
 
-        Loads results from each child replica, builds a replicas manifest,
-        and creates a parent Result with aggregated metrics, paths, and extra
-        metadata. Updates the parent job status and registry.
-
-        Args:
-            parent_job: The parent job to finalize.
-            child_jobs: List of child Job instances.
-            seeds: List of seeds used for each replica.
-            run_dir: Parent run directory path.
-        """
-        results_dir = run_dir / "results"
-        results_dir.mkdir(parents=True, exist_ok=True)
-
-        replica_results: list[dict[str, Any]] = []
-        manifest_entries: list[dict[str, Any]] = []
-        completed_count = 0
-        failed_replicas: list[str] = []
-
-        for i, (child_job, seed) in enumerate(zip(child_jobs, seeds)):
-            child_result = load_result_for_job(child_job)
-
-            # Build replica_results entry
-            output_dir = str(child_job.run_directory / "results" / self.config.output_dir_name) if child_job.run_directory else ""
-            replica_entry: dict[str, Any] = {
-                "job_id": child_job.id,
-                "seed": seed,
-                "status": child_job.status.value,
-                "output_dir": output_dir,
-            }
-            replica_results.append(replica_entry)
-
-            # Build manifest entry
-            result_path = ""
-            if child_job.run_directory:
-                rr_path = Path(child_job.run_directory) / "results" / "result_record.json"
-                if rr_path.exists():
-                    result_path = str(rr_path)
-                else:
-                    # Fall back to results.json
-                    alt_path = Path(child_job.run_directory) / "results" / "results.json"
-                    if alt_path.exists():
-                        result_path = str(alt_path)
-
-            manifest_entries.append({
-                "replica_index": i,
-                "job_id": child_job.id,
-                "result_path": result_path,
-            })
-
-            # Track completed/failed
-            if child_job.status == JobStatus.COMPLETED:
-                completed_count += 1
-            elif child_job.status == JobStatus.FAILED:
-                failed_replicas.append(child_job.id)
-
-        # Write replicas manifest
-        manifest_path = results_dir / "replicas_manifest.json"
-        manifest_path.write_text(
-            json.dumps(manifest_entries, indent=2), encoding="utf-8"
-        )
-
-        # Determine parent status
-        parent_status = JobStatus.COMPLETED if not failed_replicas else JobStatus.FAILED
-
-        # Build metrics
-        metrics: dict[str, Any] = {
-            "repeats_total": len(child_jobs),
-            "repeats_completed": completed_count,
-            "simulation_time_ns": self.config.simulation_time_ns,
-            "total_steps": self._total_steps(),
-        }
-
-        # Build paths
-        paths: dict[str, Path] = {
-            "replicas_manifest": manifest_path,
-        }
-
-        # Build extra
-        extra: dict[str, Any] = {
-            "replica_results": replica_results,
-        }
-        if failed_replicas:
-            extra["failed_replicas"] = failed_replicas
-
-        # Create and save parent result
-        result = Result(
-            job_id=parent_job.id,
-            tool_name=self.tool_name,
-            status=parent_status,
-            metrics=metrics,
-            paths=paths,
-            extra=extra,
-        )
-        result.save(results_dir / "result_record.json")
-
-        # Update parent job
-        parent_job.status = parent_status
-        parent_job.finished_at = datetime.now().astimezone()
-        parent_job.save_metadata(run_dir / "metadata.json")
-        update_status(
-            parent_job.id,
-            parent_status,
-            finished_at=parent_job.finished_at,
+        aggregate_repeat_results(
+            parent_job,
+            child_jobs,
+            seeds,
             registry_path=self.config.registry_path,
+            output_dir_name=self.config.output_dir_name,
+            metrics={
+                "simulation_time_ns": self.config.simulation_time_ns,
+                "total_steps": self._total_steps(),
+            },
         )
 
     def run(self, job: Job, context: RuntimeContext | None = None) -> Result:
@@ -598,11 +422,18 @@ class PlainMDWorkflow(Workflow):
 
         started_at = datetime.now().astimezone()
         job.started_at = started_at
-        update_status(job.id, JobStatus.RUNNING, started_at=started_at, registry_path=self.config.registry_path)
+        update_status(
+            job.id,
+            JobStatus.RUNNING,
+            started_at=started_at,
+            registry_path=self.config.registry_path,
+        )
 
         try:
             if work_root != run_dir:
-                self._append_stdout_message(stdout_path, f"[plain-md] Using scratch work root: {work_root}")
+                self._append_stdout_message(
+                    stdout_path, f"[plain-md] Using scratch work root: {work_root}"
+                )
             with self._temporary_cwd(work_root):
                 self._execute_plain_md(output_work_dir, stdout_path)
 
@@ -654,7 +485,11 @@ class PlainMDWorkflow(Workflow):
             }
             results_json = results_dir / "results.json"
             results_json.write_text(json.dumps(error_payload, indent=2), encoding="utf-8")
-            failed_paths = {"results_json": results_json, "stdout_log": stdout_path, "stderr_log": stderr_path}
+            failed_paths = {
+                "results_json": results_json,
+                "stdout_log": stdout_path,
+                "stderr_log": stderr_path,
+            }
             if partial_output_copied:
                 failed_paths["output_dir"] = output_dir
             result_obj = Result(
@@ -673,7 +508,12 @@ class PlainMDWorkflow(Workflow):
         job.status = result_obj.status
         job.finished_at = datetime.now().astimezone()
         job.save_metadata(run_dir / "metadata.json")
-        update_status(job.id, result_obj.status, finished_at=job.finished_at, registry_path=self.config.registry_path)
+        update_status(
+            job.id,
+            result_obj.status,
+            finished_at=job.finished_at,
+            registry_path=self.config.registry_path,
+        )
         return result_obj
 
     def _execute_plain_md(self, outdir: Path, stdout_path: Path) -> None:
@@ -707,7 +547,12 @@ class PlainMDWorkflow(Workflow):
     def _import_openmm_runtime() -> dict[str, Any]:
         try:
             from openff.toolkit.topology import Molecule
-            from openmm import LangevinMiddleIntegrator, MonteCarloBarostat, MonteCarloMembraneBarostat, Vec3
+            from openmm import (
+                LangevinMiddleIntegrator,
+                MonteCarloBarostat,
+                MonteCarloMembraneBarostat,
+                Vec3,
+            )
             from openmm.app import (
                 CheckpointReporter,
                 ForceField,
@@ -895,7 +740,9 @@ class PlainMDWorkflow(Workflow):
             "constant_volume": barostat_cls.ConstantVolume,
         }[self.config.membrane_z_mode]
 
-    def _setup_simulation(self, openmm: dict[str, Any], modeller: Any, system: Any, outdir: Path) -> Any:
+    def _setup_simulation(
+        self, openmm: dict[str, Any], modeller: Any, system: Any, outdir: Path
+    ) -> Any:
         integrator = openmm["LangevinMiddleIntegrator"](
             self.config.temperature * openmm["kelvin"],
             1 / openmm["picosecond"],
@@ -929,7 +776,9 @@ class PlainMDWorkflow(Workflow):
                     self.config.seed,
                 )
             else:
-                simulation.context.setVelocitiesToTemperature(self.config.temperature * openmm["kelvin"])
+                simulation.context.setVelocitiesToTemperature(
+                    self.config.temperature * openmm["kelvin"]
+                )
             minimized_top_out = self._minimized_structure_path(outdir)
             with minimized_top_out.open("w", encoding="utf-8") as handle:
                 openmm["PDBFile"].writeFile(
@@ -970,7 +819,9 @@ class PlainMDWorkflow(Workflow):
             )
         )
         simulation.reporters.append(
-            openmm["CheckpointReporter"](str(outdir / CHECKPOINT_NAME), self.config.checkpoint_interval)
+            openmm["CheckpointReporter"](
+                str(outdir / CHECKPOINT_NAME), self.config.checkpoint_interval
+            )
         )
 
         simulation.step(steps_to_run)
@@ -998,7 +849,9 @@ class PlainMDWorkflow(Workflow):
         return output_dir / f"{self.config.system_pdb_path.stem}_minimized.pdb"
 
     def _build_summary(self, job_id: str, output_dir: Path) -> dict[str, Any]:
-        outputs = sorted(str(path.relative_to(output_dir)) for path in output_dir.rglob("*") if path.is_file())
+        outputs = sorted(
+            str(path.relative_to(output_dir)) for path in output_dir.rglob("*") if path.is_file()
+        )
         return {
             "job_id": job_id,
             "tool_name": self.tool_name,
@@ -1020,9 +873,11 @@ class PlainMDWorkflow(Workflow):
             "temperature": self.config.temperature,
             "pressure": self.config.pressure,
             "seed": self.config.seed,
-            "original_trajectory_path": str(self.config.original_trajectory_path)
-            if self.config.original_trajectory_path is not None
-            else None,
+            "original_trajectory_path": (
+                str(self.config.original_trajectory_path)
+                if self.config.original_trajectory_path is not None
+                else None
+            ),
             "outputs": outputs,
         }
 
@@ -1032,7 +887,9 @@ class PlainMDWorkflow(Workflow):
             encoding="utf-8",
         )
 
-    def _resolve_output_dirs(self, work_root: Path, run_dir: Path, results_dir: Path) -> tuple[Path, Path]:
+    def _resolve_output_dirs(
+        self, work_root: Path, run_dir: Path, results_dir: Path
+    ) -> tuple[Path, Path]:
         output_dir = results_dir / self.config.output_dir_name
         if work_root == run_dir:
             return output_dir, output_dir
@@ -1089,7 +946,9 @@ class PlainMDWorkflow(Workflow):
         try:
             self._copytree_with_metadata_fallback(source_dir, target_dir)
         except Exception:
-            logger.exception("Failed to copy partial Plain MD output from %s to %s", source_dir, target_dir)
+            logger.exception(
+                "Failed to copy partial Plain MD output from %s to %s", source_dir, target_dir
+            )
             return False
         return True
 

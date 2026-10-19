@@ -22,6 +22,8 @@ def add_bulk_ions(
     ionic_strength_molar: float,
     pocket_center_angstrom: np.ndarray | None = None,
     pocket_radius_angstrom: float | None = None,
+    water_atom_numbers: tuple[int, ...] = (1, 1, 8),
+    placement_seed: int = ION_PLACEMENT_SEED,
 ) -> tuple[Any, dict[str, Any]]:
     """Replace only newly solvated waters using native Amber ion parameters.
 
@@ -75,7 +77,7 @@ def add_bulk_ions(
     for residue in system.residues[first_bulk_residue:]:
         if residue.name not in {"WAT", "HOH"} or sorted(
             a.atomic_number for a in residue.atoms
-        ) != [1, 1, 8]:
+        ) != list(water_atom_numbers):
             raise ValueError("Fresh bulk solvent contains an unexpected component")
         oxygen = next(a for a in residue.atoms if a.atomic_number == 8)
         xyz = coordinates[oxygen.idx]
@@ -89,7 +91,7 @@ def add_bulk_ions(
                 removed_for_pocket.append(residue.idx)
                 continue
         candidates.append((residue.idx, xyz.copy()))
-    order = np.random.default_rng(ION_PLACEMENT_SEED).permutation(len(candidates))
+    order = np.random.default_rng(placement_seed).permutation(len(candidates))
     chosen: list[tuple[int, np.ndarray]] = []
     for candidate_index in order:
         if len(chosen) == required:
