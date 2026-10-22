@@ -10,6 +10,10 @@ the former `caddforge` core distribution before installing renamed core and upda
 
 `caddforge-md` provides molecular dynamics workflows as plugins for CADDForge.
 
+The unreleased GUI workbench source requires coordinated core `>=0.23.1.dev0`
+and GUI `>=0.6.1.dev0` source builds. These are development compatibility floors,
+not published release claims.
+
 ## Implemented Tools
 - [`fix-structure`](#tool-fix-structure)
 - [`center-and-align`](#tool-center-and-align)
@@ -103,9 +107,13 @@ Generated GAFF2/AM1-BCC charges are checked and, when necessary, normalized
 independently for each organic component. Minimize and OpenBPMD apply a uniform
 per-atom offset only when the total correction is at most **0.005 e** and each
 atom changes by at most **0.0001 e**. These are conservative engineering limits,
-not universal scientific guarantees. Final component charges must sum to the
-authoritative formal charge within **1e-8 e**, and mapped charges are verified
-again after Amber topology construction. Invalid chemistry or larger residuals
+not universal scientific guarantees. Final MOL2 component charges must sum to the
+authoritative formal charge within **1e-8 e**. After Amber topology construction,
+mapped charges are checked using each `CHARGE` token's `E16.8` rounding bound
+(including the Amber charge scale); the total allows the sum of those bounds in
+addition to the strict MOL2 tolerance. This accounts for serialization, changes no
+charges, and still rejects atom mapping errors and charge changes beyond rounding.
+Invalid chemistry or larger generation residuals
 fail preparation; supplied Amber charges are never normalized.
 
 Preparation retains the original `*.raw.mol2`, the final MOL2, and a
@@ -878,6 +886,16 @@ complete concatenated production trajectory and replica-boundary metadata.
 set `trajectory_format: dcd` to select DCD instead. Full-precision chunks remain
 the source for reweighting, independent of the exchange format.
 Analysis exports raw CV time traces even when reweighted profiles lack support.
+GaMD retains the latest three native checkpoints per pilot/replica after safe
+publication, while keeping all trajectory/bias chunks. Commit journals make progress
+during continuous checkpointing; cleanup retries during idle periods and finalization.
+Cleanup-only errors produce explicit warnings without invalidating stored science.
+`export_results: true` creates one parent-owned export at parent completion, containing
+combined results and `pilot/` / `replica_N/` results and logs. Verified retries reuse
+that directory. Continue a crashed run
+with its original parent `run_directory` and `resume: true`; the
+[resume walkthrough](examples/gamd/README.md#outputs-restart-and-provenance)
+explains the CLI steps, compatibility checks and storage-outage behavior.
 
 ```bash
 caddforge show-config md gamd
@@ -1226,6 +1244,17 @@ For each run, artifacts are written under `runs/<date>/<job-id>/`:
 - `results/result_record.json`: standardized CADDForge `Result`
 - `results/progress.json`: best-effort current stage and replica progress snapshot
 - `stdout.log` / `stderr.log`: command and runtime logs
+
+The existing production percentages remain available through the GUI. Current source
+also emits production step measurements from the vendored script after its unchanged
+metadynamics calls, providing earlier replica-local ETAs through both the GUI and
+`caddforge logs JOB_ID --follow`. `progress_update_interval_seconds` controls telemetry
+cadence; `log_sync_interval_seconds` controls publication from scratch. Blocking
+equilibration and scoring remain explicitly indeterminate. Native CSV reporting,
+trajectory/bias output and dynamics calls are unchanged; older/custom scripts retain
+the existing CSV-based progress fallback. These coordinated source changes require
+updated core and MD workers; they do not retrofit already running processes.
+
 Protein chemistry can be supplied explicitly with the paired `protein_states_path`
 and `protein_links_path` JSON records. Their checksum, heavy-atom identities, and
 link geometry must match the input. OpenBPMD maps them through splitting and

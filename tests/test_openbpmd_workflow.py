@@ -109,6 +109,17 @@ def test_run_completes_with_mocked_steps(tmp_path: Path, monkeypatch) -> None:
 
     job = wf.prepare_job()
     result = wf.run(job)
+    from caddforge.core.reporting import read_progress
+    from caddforge.cli import main
+    from contextlib import redirect_stdout
+    from io import StringIO
+    assert read_progress(job)["schema_version"] == 2
+    monkeypatch.setattr(main, "get_job", lambda identifier: job)
+    output = StringIO()
+    with redirect_stdout(output):
+        main.logs(job.id, follow=False)
+    assert "stage=" in output.getvalue()
+
     assert result.status == JobStatus.COMPLETED
     assert (run_dir / "results" / "analysis" / "results.csv").exists()
     assert (run_dir / "results" / "analysis" / "multi_rep_timeseries.csv").exists()
@@ -468,3 +479,14 @@ def test_copytree_does_not_attempt_metadata_operations(tmp_path: Path, monkeypat
     wf._copytree_with_metadata_fallback(src, dst)
     assert (dst / "a.txt").read_text(encoding="utf-8") == "hello"
     assert not calls
+
+
+def test_live_progress_reads_actual_openmm_commented_header_and_ignores_partial_row(tmp_path):
+    path = tmp_path / "sim_log.csv"
+    path.write_text('#"Progress (%)","Step","Speed (ns/day)","Remaining Time"\n40.0,10000,25.5,0:15\n50.0,12')
+    row = OpenBPMDWorkflow._last_simulation_row(path)
+    assert row["Progress (%)"] == "40.0"
+    assert row["Remaining Time"] == "0:15"
+    with path.open("a") as handle:
+        handle.write('500,26,0:10\n')
+    assert OpenBPMDWorkflow._last_simulation_row(path)["Progress (%)"] == "50.0"

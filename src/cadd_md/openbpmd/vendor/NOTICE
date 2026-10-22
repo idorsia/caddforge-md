@@ -14,6 +14,9 @@ Local modifications:
 - Versioned runtime summaries retain protocol counts, software/source provenance,
   checksums and failure causes. Protocol step constants allow shortened generated
   scientific tests; production step counts retain their previous values.
+- Optional CADDForge production telemetry observes completed metadynamics calls
+  and phase boundaries. Integration calls, CSV/trajectory/bias output cadence,
+  equilibration, scoring and scientific protocol settings are unchanged.
 
 License:
 - MIT License (see ../../../THIRD_PARTY_LICENSES/OpenBPMD-MIT.txt from repo root)

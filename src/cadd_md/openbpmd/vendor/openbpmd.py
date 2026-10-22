@@ -92,6 +92,8 @@ def _run_protocol(args):
     args.deposit_interval_ps : float, default=1.0
         Bias deposit interval in ps.
     """
+    from cadd_md.openbpmd.progress import OpenBPMDTelemetry
+    telemetry = OpenBPMDTelemetry()
     if args.structure.endswith('.gro'):
         coords = GromacsGroFile(args.structure)
         box_vectors = coords.getPeriodicBoxVectors()
@@ -107,6 +109,7 @@ def _run_protocol(args):
     min_file_name = 'minimized_system.npz'
     if not os.path.isfile(os.path.join(args.output,min_file_name)):
         print("Minimizing...")
+        telemetry.stage("minimization")
         #min_pos = minimize(parm, coords.positions, args.output)
         minimize(parm, coords.positions, args.output, min_file_name)
     min_pdb = os.path.join(args.output,min_file_name)
@@ -115,6 +118,7 @@ def _run_protocol(args):
     eq_file_name = 'equil_system.npz'
     if not os.path.isfile(os.path.join(args.output,eq_file_name)):
         print("Equilibrating...")
+        telemetry.stage("equilibration")
         equilibrate(min_pdb, parm, args.output, eq_file_name)
     eq_pdb = os.path.join(args.output,eq_file_name)
     # Run NREPS number of production simulations
@@ -127,7 +131,7 @@ def _run_protocol(args):
             continue
         
         produce(args.output, idx, args.lig_resname, eq_pdb, parm, args.parameters,
-                args.structure, args.hill_height, args.deposit_interval_ps)
+                args.structure, args.hill_height, args.deposit_interval_ps, _telemetry=telemetry)
                 
         trj_name = os.path.join(rep_dir,'trj.dcd')
                 
@@ -149,6 +153,7 @@ def _run_protocol(args):
                                            'ContactScore'])
         df.to_csv(os.path.join(rep_dir,'bpm_results.csv'), index=False)
                 
+    telemetry.stage("analysis")
     collect_results(args.output, args.output)
 
     return None
@@ -399,7 +404,7 @@ def equilibrate(min_pdb, parm, out_dir, eq_file_name):
 
 
 def produce(out_dir, idx, lig_resname, eq_pdb, parm, parm_file,
-            coords_file, set_hill_height, deposit_interval_ps):
+            coords_file, set_hill_height, deposit_interval_ps, *, _telemetry=None):
     """An OpenBPMD production simulation function. Ligand RMSD is biased with
     metadynamics. The integrator uses a 4 fs time step and
     runs for 10 ns, writing a frame every 100 ps.
@@ -535,16 +540,22 @@ def produce(out_dir, idx, lig_resname, eq_pdb, parm, parm_file,
                                 totalSteps=steps, separator=','))  # every 1 ns
 
     colvar_array = np.array([meta.getCollectiveVariables(simulation)])
+    if _telemetry is not None:
+        _telemetry.start(idx, steps)
     for i in range(0, int(steps), 500):
         if i % 25000 == 0:
             # log the stored COLVAR every 100ps
             np.save(os.path.join(write_dir,'COLVAR.npy'), colvar_array)
         meta.step(simulation, min(500, steps - i))
+        if _telemetry is not None:
+            _telemetry.advance(idx, simulation.currentStep, steps)
         current_cvs = meta.getCollectiveVariables(simulation)
         # record the CVs every 2 ps
         colvar_array = np.append(colvar_array, [current_cvs], axis=0)
     np.save(os.path.join(write_dir,'COLVAR.npy'), colvar_array)
 
+    if _telemetry is not None:
+        _telemetry.stage("postprocessing", idx)
     # center everything using MDTraj, to fix any PBC imaging issues
     # mdtraj can't use GMX TOP, so we have to specify the GRO file instead
     if coords_file.endswith('.gro'):

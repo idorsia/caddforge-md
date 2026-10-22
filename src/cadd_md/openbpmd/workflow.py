@@ -6,6 +6,7 @@ import csv
 import json
 import logging
 import math
+import os
 import shutil
 import subprocess
 import sys
@@ -16,18 +17,27 @@ from statistics import mean, pstdev
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import Field, StrictInt, model_validator
-
 from caddforge.config import BaseConfig
 from caddforge.core.compression import logical_suffix
+from caddforge.core.execution import default_run_directory
 from caddforge.core.job import Job, JobStatus
 from caddforge.core.job_registry import record_job, update_status
 from caddforge.core.log_sync import LogSync
+from caddforge.core.reporting import (
+    current_reporter,
+    report_stage,
+    reported_workflow,
+)
 from caddforge.core.result import Result
-from caddforge.core.runtime_context import RuntimeContext, context_from_job, invoke_with_optional_context
+from caddforge.core.runtime_context import (
+    RuntimeContext,
+    context_from_job,
+    invoke_with_optional_context,
+)
 from caddforge.core.workflow import Workflow
+from pydantic import Field, StrictInt, model_validator
 
-from cadd_md.structure_contract import read_pdb, write_pdb_subset, sha256_file
+from cadd_md.structure_contract import read_pdb, sha256_file, write_pdb_subset
 
 logger = logging.getLogger(__name__)
 
@@ -203,8 +213,7 @@ class OpenBPMDWorkflow(Workflow):
     def _default_run_directory(self, job_id: str) -> Path:
         if self.config.run_directory:
             return Path(self.config.run_directory)
-        date_folder = datetime.now().astimezone().date().isoformat()
-        return Path("runs") / date_folder / job_id
+        return default_run_directory(Path("runs"), job_id)
 
     def prepare_job(self) -> Job:
         job_id = uuid4().hex
@@ -223,6 +232,7 @@ class OpenBPMDWorkflow(Workflow):
         record_job(job, registry_path=self.config.registry_path)
         return job
 
+    @reported_workflow(__name__.split(".")[0])
     def run(self, job: Job, context: RuntimeContext | None = None) -> Result:
         run_dir = (job.run_directory or self._default_run_directory(job.id)).resolve()
         context = context or context_from_job(job)
@@ -252,7 +262,7 @@ class OpenBPMDWorkflow(Workflow):
         )
         progress_sync = LogSync(
             sources=[scratch_progress_path],
-            destinations=[progress_path],
+            destinations=[results_dir / "openbpmd_progress_legacy.json"],
             interval_seconds=self.config.log_sync_interval_seconds,
             atomic=True,
         )
@@ -298,6 +308,7 @@ class OpenBPMDWorkflow(Workflow):
                 scratch_progress_path,
                 context=context,
             )
+            report_stage("analysis", summary="Averaging replica scores and generating plots")
             analysis_payload = self._run_averaged_analysis(output_work_dir, analysis_dir)
             self._write_progress(
                 scratch_progress_path,
@@ -324,9 +335,12 @@ class OpenBPMDWorkflow(Workflow):
                 status=JobStatus.COMPLETED,
                 metrics={
                     "replicas_detected": int(analysis_payload.get("replicas_detected", 0)),
-                    "comp_score": float(analysis_payload.get("CompScore", math.nan)),
-                    "pose_score": float(analysis_payload.get("PoseScore", math.nan)),
-                    "contact_score": float(analysis_payload.get("ContactScore", math.nan)),
+                    **{
+                        key: float(analysis_payload[source])
+                        for key, source in (("comp_score", "CompScore"), ("pose_score", "PoseScore"), ("contact_score", "ContactScore"))
+                        if source in analysis_payload and analysis_payload[source] is not None
+                        and math.isfinite(float(analysis_payload[source]))
+                    },
                 },
                 paths={
                     "results_json": results_json,
@@ -871,29 +885,40 @@ class OpenBPMDWorkflow(Workflow):
         output_dir: Path,
     ) -> None:
         """Run OpenBPMD with continuous output and best-effort progress snapshots."""
+        from caddforge.core.engine_progress import EngineProgressReader
+        from caddforge.core.processes import run_streaming
+
+        from .progress import INTERVAL_ENV, INVOCATION_ENV, PATH_ENV
+
         started = time.monotonic()
-        with stdout_path.open("a", encoding="utf-8") as out, stderr_path.open(
-            "a", encoding="utf-8"
-        ) as err:
+        invocation = uuid4().hex
+        telemetry = progress_path.with_name(f"openbpmd-engine-{invocation}.jsonl")
+        reporter = current_reporter()
+        reader = EngineProgressReader(telemetry, invocation, reporter) if reporter is not None else None
+        env = {
+            **os.environ, PATH_ENV: str(telemetry.resolve()), INVOCATION_ENV: invocation,
+            INTERVAL_ENV: str(self.config.progress_update_interval_seconds),
+        }
+        last_legacy_poll = -math.inf
+
+        def poll() -> None:
+            nonlocal last_legacy_poll
+            if reader is not None:
+                reader.poll()
+            now = time.monotonic()
+            if now - last_legacy_poll < min(10, self.config.progress_update_interval_seconds):
+                return
+            last_legacy_poll = now
+            payload = self._replica_progress(output_dir)
+            payload["elapsed_seconds"] = time.monotonic() - started
+            self._write_progress(progress_path, _stages=reader is None or not reader.active, **payload)
+
+        with stdout_path.open("a", encoding="utf-8") as out:
             out.write(f"$ {' '.join(command)}\n")
             out.flush()
-            process = subprocess.Popen(
-                command,
-                cwd=cwd.resolve(),
-                stdout=out,
-                stderr=err,
-                text=True,
-            )
-            while process.poll() is None:
-                payload = self._replica_progress(output_dir)
-                payload["elapsed_seconds"] = time.monotonic() - started
-                self._write_progress(progress_path, **payload)
-                time.sleep(10.0)
-            return_code = int(process.returncode or 0)
-
-        payload = self._replica_progress(output_dir)
-        payload["elapsed_seconds"] = time.monotonic() - started
-        self._write_progress(progress_path, **payload)
+        result = run_streaming(command, cwd=cwd, stdout_path=stdout_path, stderr_path=stderr_path,
+                               env=env, on_poll=poll)
+        return_code = result.returncode
         if return_code != 0:
             stderr_tail = self._tail_text(stderr_path, 20)
             stdout_tail = self._tail_text(stdout_path, 20)
@@ -919,16 +944,14 @@ class OpenBPMDWorkflow(Workflow):
                 current = index
                 log_path = replica_dir / "sim_log.csv"
                 try:
-                    with log_path.open("r", encoding="utf-8", newline="") as handle:
-                        rows = list(csv.DictReader(handle))
-                    if rows:
-                        row = rows[-1]
+                    row = self._last_simulation_row(log_path)
+                    if row:
                         current_progress = self._first_float(
                             row,
                             "Progress (%)",
                             "Progress",
                         )
-                        remaining_time = row.get("Remaining Time")
+                        remaining_time = row.get("Time Remaining") or row.get("Remaining Time")
                         speed = row.get("Speed (ns/day)") or row.get("Speed")
                 except (OSError, ValueError, csv.Error):
                     pass
@@ -959,6 +982,25 @@ class OpenBPMDWorkflow(Workflow):
         }
 
     @staticmethod
+    def _last_simulation_row(path: Path) -> dict[str, str] | None:
+        """Read the latest complete numeric CSV row without rereading a growing log."""
+        with path.open("rb") as handle:
+            header_bytes = handle.readline()
+            header = header_bytes.decode("utf-8").removeprefix("#")
+            size = handle.seek(0, 2)
+            offset = max(len(header_bytes), size - 65536)
+            handle.seek(offset)
+            if offset > len(header_bytes):
+                handle.readline()
+            tail = handle.read(65536).decode("utf-8")
+        lines = tail.splitlines(keepends=True)
+        if lines and not lines[-1].endswith(("\n", "\r")):
+            lines.pop()
+        if not lines:
+            return None
+        return next(csv.DictReader([header, lines[-1]]), None)
+
+    @staticmethod
     def _first_float(row: dict[str, str], *keys: str) -> float | None:
         for key in keys:
             raw = row.get(key)
@@ -979,8 +1021,32 @@ class OpenBPMDWorkflow(Workflow):
             return ""
 
     @staticmethod
-    def _write_progress(path: Path, **payload: Any) -> None:
+    def _write_progress(path: Path, *, _stages: bool = True, **payload: Any) -> None:
         """Atomically update a local snapshot without affecting the workflow."""
+        reporter = current_reporter()
+        if reporter is not None:
+            total_replicas = payload.get("replicas_total")
+            completed_replicas = payload.get("replicas_completed", 0)
+            if isinstance(total_replicas, int) and total_replicas > 0:
+                active = int(payload.get("current_replica") is not None)
+                reporter.tasks({"COMPLETED": completed_replicas, "RUNNING": active,
+                                "PENDING": max(0, total_replicas - completed_replicas - active)}, label="Replicas")
+        if not _stages:
+            reporter = None
+        if reporter is not None:
+            name = payload.get("stage", "execution")
+            replica = payload.get("current_replica")
+            percent = payload.get("current_replica_progress_percent")
+            if percent is not None and (not math.isfinite(percent) or not 0 <= percent <= 100):
+                percent = None
+            if replica is not None and name == "production":
+                name = f"replica-{replica + 1}/production"
+            details = {key: value for key, value in payload.items() if key not in {"stage", "summary", "elapsed_seconds"}}
+            if reporter.active_stage is None or reporter.active_stage.stage != name or (percent is not None and reporter.active_stage.total is None):
+                reporter.stage(name, 100 if percent is not None else None, unit="percent of replica dynamics",
+                               initial=percent or 0, summary=payload.get("summary", ""), **details)
+            elif percent is not None and percent >= reporter.active_stage.current:
+                reporter.advance(percent, summary=payload.get("summary", ""), **details)
         temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
