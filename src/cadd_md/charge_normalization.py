@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from decimal import Decimal, ROUND_HALF_EVEN, localcontext
-from pathlib import Path
+import math
 import re
 import tempfile
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
+from pathlib import Path
 from typing import Any
 
 from .ligand_chemistry import inspect_parameterized_mol2, validate_parameterized_mol2
@@ -14,24 +15,46 @@ from .structure_contract import sha256_file, write_record
 TOTAL_LIMIT = Decimal("0.005")
 ATOM_LIMIT = Decimal("0.0001")
 FINAL_TOLERANCE = Decimal("1e-8")
+AMBER_CHARGE_SCALE = 18.2223
+
+
+def _amber_charge_rounding_bound(charge: float) -> float:
+    """Bound one generated Amber CHARGE token's E16.8 round-trip error in e."""
+    if charge == 0:
+        return 0.0
+    scaled = charge * AMBER_CHARGE_SCALE
+    exponent = int(f"{scaled:.8E}".split("E")[1])
+    # Eight decimal places in scientific notation, plus floating-point scaling.
+    return 0.5 * 10.0 ** (exponent - 8) / AMBER_CHARGE_SCALE + 8 * math.ulp(charge)
 
 
 def validate_generated_amber_charges(atoms: Any, evidence: dict[str, Any]) -> None:
-    """Reject loss of generated component charges during Amber assembly."""
-    import math
-
+    """Reject changed charges while allowing generated Amber E16.8 serialization."""
     atoms = list(atoms)
     expected = evidence["charges_by_name"]
     if len(atoms) != len(expected) or {a.name for a in atoms} != set(expected):
         raise ValueError("Amber generated-component charge atom mapping differs")
+    if not all(math.isfinite(value) for value in expected.values()):
+        raise ValueError("Generated component reference charges must be finite")
+    if abs(math.fsum(expected.values()) - evidence["formal_charge"]) > float(
+        FINAL_TOLERANCE
+    ):
+        raise ValueError(
+            "Generated component reference charges fail normalization accuracy"
+        )
+    tolerances = {
+        name: _amber_charge_rounding_bound(charge) for name, charge in expected.items()
+    }
     if any(
         not math.isfinite(a.charge)
-        or abs(a.charge - expected[a.name]) > float(FINAL_TOLERANCE)
+        or abs(a.charge - expected[a.name]) > tolerances[a.name]
         for a in atoms
     ):
         raise ValueError("Amber changed generated-component atom charges")
-    if abs(math.fsum(a.charge for a in atoms) - evidence["formal_charge"]) > float(
-        FINAL_TOLERANCE
+    total_tolerance = float(FINAL_TOLERANCE) + math.fsum(tolerances.values())
+    if (
+        abs(math.fsum(a.charge for a in atoms) - evidence["formal_charge"])
+        > total_tolerance
     ):
         raise ValueError(
             "Amber generated-component charge sum fails normalization accuracy"

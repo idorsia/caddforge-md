@@ -192,9 +192,12 @@ def test_real_preparation_corrects_residual_and_preserves_amber_charges(
     assert Path(report["report_path"]).is_file()
     parm = parmed.load_file(str(topology))
     ligand = next(r for r in parm.residues if r.name == "LIG")
-    assert sum(a.charge for a in ligand.atoms) == pytest.approx(
-        report["formal_charge"], abs=1e-8
+    assert report["final_sum"] == pytest.approx(report["formal_charge"], abs=1e-8)
+    evidence = (
+        next(iter(summary["generated_parameters"].values()))
+        if tool == "minimize" else summary["ligand_parameters"]
     )
+    validate_generated_amber_charges(ligand.atoms, evidence)
     if tool == "openbpmd":
         assert sum(a.charge for a in parm.atoms) == pytest.approx(0, abs=0.001001)
 
