@@ -157,6 +157,35 @@ closed before their commit is published. Disk use includes both exchange
 trajectories and full-precision chunks/checkpoints; size scratch and persistent
 storage accordingly. Analysis reads one coordinate chunk at a time.
 
+Only the **three most recent native checkpoints per pilot or replica** are
+retained, ordered by simulation advancement. Replica checkpoints follow
+`checkpoint_interval_ps` (and phase boundaries); pilot checkpoints are written
+every 0.5 ns. Trajectory, full-precision coordinate and bias chunks are retained
+in full. The commit journal records the retained checkpoints and drops expired
+checkpoint hashes without dropping scientific data hashes. On Slurm, cleanup
+in scratch and persistent storage follows verified publication of the replacement
+journal and its dependencies. During a storage outage, additional checkpoints
+are kept for recovery and pruned after synchronization succeeds. Commit publication
+cannot be starved by continuously arriving checkpoint updates: one pending journal
+is published before its coalesced latest successor. Deletion errors are retried
+even while dynamics is quiet, with bounded final retries. Cleanup-only failures
+leave scientific success intact and are recorded in `extra.checkpoint_retention`,
+the parent warning summary and `caddforge logs`. Missing required scientific files
+still fail persistence and retain recovery evidence. Older runs are migrated after
+successful resume validation; completed child jobs reused without execution are
+left unchanged. This source change requires matching updated core and MD workers.
+
+With `export_results: true`, only the parent exports when it finishes. Its existing
+named export directory contains combined `gamd/` results and separate `pilot/`,
+`replica_0/`, etc. subdirectories with each child's results and logs. The export
+includes diagnostics from failed children; `export_index.json` identifies each
+component. Canonical records keep their original provenance paths. Copies are verified
+without preserving filesystem metadata. Interrupted exports retry into the same
+reserved directory; the run's `results_export.json` records whether copying completed.
+Refreshing an export removes only obsolete, unmodified files recorded in its inventory,
+so expired checkpoints do not accumulate there. User files and old standalone export
+directories are preserved. Explicit manual child export remains available.
+
 The parent exports `topology.pdb`, `topology.prmtop`, a complete production
 `trajectory.xtc` and `trajectory_manifest.csv`. Frames are concatenated in replica
 order; zero-based frame boundaries and sampling intervals preserve each
@@ -197,6 +226,31 @@ blocks automatic resubmission until execution is reconciled through core's
 confirm a handle or absence; a failed query does not establish absence. Failed attempt results are archived before resubmission.
 Uncommitted orphan chunks are ignored. Outputs are never silently overwritten
 by a new job.
+
+To continue a crashed run, create `resume.yaml` from the original YAML
+configuration (or convert the saved **parent** `config.json` to YAML), keep the
+original scientific settings and inputs, and set:
+
+```yaml
+run_directory: /absolute/path/to/original/parent-run
+resume: true
+```
+
+Then submit it through the same interface:
+
+```bash
+caddforge run md gamd --config resume.yaml
+caddforge status ORIGINAL_PARENT_JOB_ID
+caddforge logs ORIGINAL_PARENT_JOB_ID --follow
+```
+
+The original parent/child identities and persisted seed streams are reused;
+unfinished children load their latest committed native checkpoints. Supply the
+parent directory, not `replica_0/` or a `.chk` filename, and keep the entire run
+directory, including preparation files, journals and scientific chunks. A GUI
+**Restart** creates a fresh run; it does not continue this existing checkpoint
+history. There is no automatic fallback to an older checkpoint if the latest
+committed checkpoint is corrupt or incompatible: validation fails explicitly.
 
 On Slurm, all preparation, dynamics and analysis execute in the scratch directory
 provided by core's `RuntimeContext` (the backend-selected `SLURM_TMPDIR`). Required

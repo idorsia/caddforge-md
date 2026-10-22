@@ -241,9 +241,9 @@ def test_all_phases_and_resume_preserve_frames_and_frozen_parameters(tmp_path, b
     assert [int(row["step"]) for row in rows] == list(
         range(record["production_start_step"] + 1, record["step"] + 1)
     )
-    assert len({next(iter(c["sha256"].values())) for c in record["chunks"]}) == len(
-        record["chunks"]
-    )
+    assert len({c["checkpoint"] for c in record["chunks"]}) == len(record["chunks"])
+    assert len(list(out.glob("*.chk"))) == 3
+    assert {p.name for p in out.glob("*.chk")} == set(record["checkpoint_retention"]["retained"])
     # Roll back to a committed checkpoint within production, preserving old
     # immutable chunks, then prove that resume duplicates no sampled steps.
     committed = json.loads((out / "committed.json").read_text())
@@ -262,6 +262,7 @@ def test_all_phases_and_resume_preserve_frames_and_frozen_parameters(tmp_path, b
     assert [r["step"] for r in rows2] == [r["step"] for r in rows]
     assert record2["parameters"] == record["parameters"]
     assert rows2 == rows
+    assert len(list(out.glob("*.chk"))) == 3
     # Reanalysis executes actual MDTraj CVs from chunked lossless coordinates.
     external = tmp_path / "external.csv"
     with external.open("w", newline="") as handle:
@@ -392,6 +393,8 @@ def test_submission_runs_registered_independent_replicas_and_reducer(
     from cadd_md.gamd import engine, preparation
     from caddforge.core.execution import load_result_for_job
 
+    monkeypatch.chdir(tmp_path)
+
     if allocated:
         from caddforge.core.runtime_context import allocated_runtime_context
 
@@ -411,6 +414,8 @@ def test_submission_runs_registered_independent_replicas_and_reducer(
             "trajectory_format": trajectory_format,
             "run_directory": tmp_path / "parent",
             "registry_path": tmp_path / "registry.sqlite",
+            "export_results": True,
+            "job_name": "ensemble",
         }
     )
     if allocated:
@@ -478,6 +483,13 @@ def test_submission_runs_registered_independent_replicas_and_reducer(
     assert result.status == (JobStatus.FAILED if fail_replica else JobStatus.COMPLETED)
     assert result.metrics["repeats_total"] == 3
     assert result.metrics["repeats_completed"] == (2 if fail_replica else 3)
+    export = tmp_path / "ensemble"
+    assert len(list(tmp_path.glob("ensemble*"))) == 1
+    assert (export / "gamd/replicas_manifest.csv").is_file()
+    assert (export / "pilot/gamd/simulation/calibration.json").is_file()
+    assert (export / "export_index.json").is_file()
+    if not fail_replica:
+        assert (export / f"gamd/trajectory.{trajectory_format}").is_file()
     assert len(set(job.metadata["seeds"])) == 3
     assert len(preparation_calls) == 4
     assert sum(p is None for p in preparation_calls) == 1
@@ -489,8 +501,11 @@ def test_submission_runs_registered_independent_replicas_and_reducer(
             json.loads((tmp_path / f"parent/replica_{index}/metadata.json").read_text())
         )
         child_result = load_result_for_job(replica_job)
+        assert replica_job.metadata["export_results"] is False
+        assert (export / f"replica_{index}/result_record.json").is_file()
         if not fail_replica or index != 1:
             assert child_result.extra["preparation_source_job_id"] == pilot_result.job_id
+            assert len(list((child_result.paths["simulation_record"].parent).glob("*.chk"))) == 3
     with result.paths["replicas_manifest"].open() as handle:
         entries = list(csv.DictReader(handle))
     assert len(entries) == 3
@@ -552,7 +567,32 @@ def test_submission_runs_registered_independent_replicas_and_reducer(
         cached["model_hash"] = "old-independent-charge-fit"
         atomic_json(failed_preparation / "preparation_summary.json", cached)
         monkeypatch.setattr(engine, "run_replica", original)
-        resumed = GaMDWorkflow(config.model_copy(update={"resume": True})).submit()
+        if not allocated and trajectory_format == "xtc":
+            # Exercise the documented CLI continuation using the saved parent
+            # config, alongside the Python path in the other graph variants.
+            from importlib import metadata
+
+            import yaml
+            from typer.testing import CliRunner
+            from caddforge import plugins
+            from caddforge.cli.main import app
+
+            entries = [
+                e for e in metadata.entry_points(group="caddforge.tools") if e.name == "md-gamd"
+            ]
+            monkeypatch.setattr(plugins, "_iter_tool_entry_points", lambda: entries)
+            monkeypatch.delenv("CADD_FORGE_DEV_PLUGINS", raising=False)
+            monkeypatch.chdir(tmp_path)
+            payload = json.loads((config.run_directory / "config.json").read_text())
+            payload.update(resume=True, run_directory=str(config.run_directory))
+            resume_path = tmp_path / "resume.yaml"
+            resume_path.write_text(yaml.safe_dump(payload))
+            continued = CliRunner().invoke(app, ["run", "md", "gamd", "--config", str(resume_path)])
+            assert continued.exit_code == 0, continued.output
+            resumed = Job.from_metadata_dict(json.loads((config.run_directory / "metadata.json").read_text()))
+            assert resumed.id == job.id
+        else:
+            resumed = GaMDWorkflow(config.model_copy(update={"resume": True})).submit()
         resumed_result = load_result_for_job(resumed)
         assert resumed_result.status == JobStatus.COMPLETED
         assert resumed_result.metrics["repeats_completed"] == 3
@@ -618,6 +658,7 @@ def test_pilot_extensions_and_resume_after_last_committed_block(tmp_path, monkey
         }
     )
     volumes = [64.0, 70.0, 67.0, 65.0, 65.0, 65.0]
+    interrupted = False
 
     class Simulation:
         def __init__(self, *args, **kwargs):
@@ -628,7 +669,11 @@ def test_pilot_extensions_and_resume_after_last_committed_block(tmp_path, monkey
             self.currentStep += steps
 
         def saveCheckpoint(self, path):
+            nonlocal interrupted
             Path(path).write_text(str(self.currentStep))
+            if Path(path).name == "pilot-2.0.chk" and not interrupted:
+                interrupted = True
+                raise RuntimeError("pilot worker crashed before commit")
 
         def loadCheckpoint(self, path):
             self.currentStep = int(Path(path).read_text())
@@ -645,15 +690,24 @@ def test_pilot_extensions_and_resume_after_last_committed_block(tmp_path, monkey
     monkeypatch.setattr(engine, "initial_relaxation", lambda *args: None)
     monkeypatch.setattr(engine, "check_state", state)
     out = tmp_path / "pilot"
-    record = engine.run_pilot(prepared, config, out, 42, 1)
+    with pytest.raises(RuntimeError, match="pilot worker crashed"):
+        engine.run_pilot(prepared, config, out, 42, 1)
+    assert json.loads((out / "pilot_progress.json").read_text())["elapsed_ns"] == 1.5
+    record = engine.run_pilot(prepared, config.model_copy(update={"resume": True}), out, 42, 1)
     assert record["pilot_ns"] == 3
     assert record["volume_nm3"] == pytest.approx(65)
+    assert {p.name for p in out.glob("*.chk")} == {"pilot-2.0.chk", "pilot-2.5.chk", "pilot-3.0.chk"}
     (out / "calibration.json").unlink()
     resumed = engine.run_pilot(prepared, config.model_copy(update={"resume": True}), out, 42, 1)
     assert resumed["box_nm"] == record["box_nm"]
 
 
-def test_checkpoint_replay_across_each_gamd_phase_is_exact_on_reference(tmp_path):
+@pytest.mark.parametrize("prefix_length", [1, 2, 4, 5, 6, 7, 8])
+def test_checkpoint_replay_across_each_gamd_phase_is_exact_on_reference(tmp_path, prefix_length):
+    import shutil
+
+    from cadd_md.gamd.checkpoints import prune_checkpoints
+
     prepared = toy_prepared(tmp_path / "preparation")
     config = short_config()
     calibration = {
@@ -661,31 +715,96 @@ def test_checkpoint_replay_across_each_gamd_phase_is_exact_on_reference(tmp_path
         "temperature_kelvin": 310,
         "box_nm": (np.eye(3) * 4).tolist(),
     }
-    out = tmp_path / "simulation"
-    run_replica(prepared, config, out, 42, 0, calibration, 1)
-    committed = json.loads((out / "committed.json").read_text())
-    expected = (out / "bias.csv").read_text()
-    for prefix_length in (1, 2, 4, 5, 6, 7, 8):
-        prefix = json.loads(json.dumps(committed))
-        prefix["chunks"] = prefix["chunks"][:prefix_length]
-        last = prefix["chunks"][-1]
-        prefix.update(
-            step=last["end"], checkpoint=next(n for n in last["sha256"] if n.endswith(".chk"))
-        )
-        prefix["calibration_windows"] = [
-            w for w in prefix["calibration_windows"] if w["step"] <= prefix["step"]
-        ]
-        if prefix["step"] < 60:
-            for key in ("parameters", "parameter_id", "quality_flags"):
-                prefix.pop(key, None)
-        (out / "committed.json").write_text(json.dumps(prefix))
+    baseline = tmp_path / "baseline"
+    out = tmp_path / "interrupted"
+
+    def preserve_crash_frontier(*, files):
+        committed = json.loads((baseline / "committed.json").read_text())
+        prune_checkpoints(baseline, committed)
+        if len(committed["chunks"]) == prefix_length:
+            # Capture the same stochastic execution before it continues. An
+            # independent seeded Context is not a checkpoint replay oracle.
+            out.mkdir()
+            for path in baseline.iterdir():
+                shutil.copyfile(path, out / path.name)
+
+    run_replica(prepared, config, baseline, 42, 0, calibration, 1, publish=preserve_crash_frontier)
+    expected = (baseline / "bias.csv").read_text()
+    assert len(list(out.glob("*.chk"))) == min(3, prefix_length)
+
+    def crash_after_commit(*, files):
+        committed = json.loads((out / "committed.json").read_text())
+        prune_checkpoints(out, committed)
+        if len(committed["chunks"]) == prefix_length + 1:
+            raise RuntimeError("worker interrupted after checkpoint commit")
+
+    resume = config.model_copy(update={"resume": True})
+    with pytest.raises(RuntimeError, match="worker interrupted"):
         run_replica(
             toy_prepared(tmp_path / "preparation"),
-            config.model_copy(update={"resume": True}),
+            resume,
             out,
             42,
             0,
             calibration,
             1,
+            publish=crash_after_commit,
         )
-        assert (out / "bias.csv").read_text() == expected
+    assert len(list(out.glob("*.chk"))) == min(3, prefix_length + 1)
+    run_replica(
+        toy_prepared(tmp_path / "preparation"),
+        resume,
+        out, 42, 0, calibration, 1,
+    )
+    assert len(list(out.glob("*.chk"))) == 3
+    assert (out / "bias.csv").read_text() == expected
+
+
+def test_legacy_checkpoint_history_is_migrated_after_verified_resume(tmp_path):
+    from cadd_md.structure_contract import sha256_file
+
+    config = short_config()
+    prepared = toy_prepared(tmp_path / "preparation")
+    calibration = {
+        "model_hash": prepared.summary["model_hash"], "temperature_kelvin": 310,
+        "box_nm": (np.eye(3) * 4).tolist(),
+    }
+    out = tmp_path / "legacy"
+    # Retain all native files to recreate an existing pre-retention run.
+    run_replica(prepared, config, out, 42, 0, calibration, 1, publish=lambda **kwargs: None)
+    expected = (out / "bias.csv").read_bytes()
+    manifest = json.loads((out / "committed.json").read_text())
+    manifest.pop("checkpoint_retention")
+    for chunk in manifest["chunks"]:
+        name = chunk.pop("checkpoint")
+        chunk["sha256"][name] = sha256_file(out / name)
+    (out / "committed.json").write_text(json.dumps(manifest))
+    assert len(list(out.glob("*.chk"))) > 3
+    record = run_replica(
+        toy_prepared(tmp_path / "preparation"), config.model_copy(update={"resume": True}),
+        out, 42, 0, calibration, 1,
+    )
+    assert len(list(out.glob("*.chk"))) == 3
+    assert (out / "bias.csv").read_bytes() == expected
+    assert sum(n.endswith(".chk") for c in record["chunks"] for n in c["sha256"]) == 3
+
+
+@pytest.mark.parametrize("changed", ["checkpoint", "positions"])
+def test_resume_still_rejects_changed_committed_data_after_checkpoint_pruning(tmp_path, changed):
+    config = short_config()
+    prepared = toy_prepared(tmp_path / "preparation")
+    calibration = {
+        "model_hash": prepared.summary["model_hash"], "temperature_kelvin": 310,
+        "box_nm": (np.eye(3) * 4).tolist(),
+    }
+    out = tmp_path / "simulation"
+    record = run_replica(prepared, config, out, 42, 0, calibration, 1)
+    name = record["checkpoint"] if changed == "checkpoint" else next(
+        c["positions"] for c in record["chunks"] if "positions" in c
+    )
+    (out / name).write_bytes(b"corrupted data")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        run_replica(
+            toy_prepared(tmp_path / "preparation"), config.model_copy(update={"resume": True}),
+            out, 42, 0, calibration, 1,
+        )

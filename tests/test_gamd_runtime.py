@@ -17,6 +17,182 @@ from cadd_md.gamd.runtime import RuntimeFiles
 from cadd_md.structure_contract import sha256_file
 
 
+@pytest.mark.parametrize("outage", ["checkpoint", "journal"])
+def test_checkpoint_retention_waits_for_persistent_commit_and_recovers(tmp_path, monkeypatch, outage):
+    from cadd_md.gamd.checkpoints import commit_checkpoint
+
+    config, job, context = runtime_job(tmp_path, monkeypatch)
+    real_copy = ArtifactSyncQueue._copy_atomically
+    available = True
+
+    def copy(source, target):
+        if not available and (
+            (outage == "checkpoint" and target.suffix == ".chk")
+            or (outage == "journal" and target.name == "committed.json")
+        ):
+            raise OSError("persistent storage temporarily unavailable")
+        real_copy(source, target)
+
+    monkeypatch.setattr(ArtifactSyncQueue, "_copy_atomically", staticmethod(copy))
+    with RuntimeFiles(config, context, job.id) as runtime:
+        # Drive worker passes explicitly to cover both dependency failures and
+        # superseded snapshots without timing-sensitive thread assertions.
+        monkeypatch.setattr(runtime.queue, "start", lambda: None)
+        sim = runtime.work / "simulation"
+        sim.mkdir()
+        record = {"schema_version": 1, "chunks": []}
+        for step in range(1, 9):
+            checkpoint = sim / f"chunk-{step - 1}-{step}-12345678.chk"
+            checkpoint.write_text(str(step))
+            record["chunks"].append({
+                "start": step - 1, "end": step, "sha256": {checkpoint.name: sha256_file(checkpoint)},
+            })
+            record.update(step=step, checkpoint=checkpoint.name)
+            commit_checkpoint(sim / "committed.json", record, [checkpoint], runtime.publish)
+            runtime.queue._copy_pending_once()
+            if step == 3:
+                available = False
+        shared = runtime.output / "simulation"
+        assert json.loads((shared / "committed.json").read_text())["step"] == 3
+        assert len(list(sim.glob("*.chk"))) == 8
+        for step in (1, 2, 3):
+            assert (shared / f"chunk-{step - 1}-{step}-12345678.chk").exists()
+        future = "chunk-8-9-12345678.chk"
+        (sim / future).write_text("newer producer checkpoint")
+        (shared / future).write_text("newer published checkpoint")
+        available = True
+        runtime.queue._copy_pending_once()
+        assert runtime.queue.report.complete
+        expected = {f"chunk-{step - 1}-{step}-12345678.chk" for step in (6, 7, 8)} | {future}
+        assert {p.name for p in sim.glob("*.chk")} == expected
+        assert {p.name for p in shared.glob("*.chk")} == expected
+        assert json.loads((shared / "committed.json").read_text())["step"] == 8
+
+
+def checkpoint_producer(runtime):
+    from cadd_md.gamd.checkpoints import commit_checkpoint
+
+    sim = runtime.work / "simulation"
+    sim.mkdir(exist_ok=True)
+    record = {"schema_version": 1, "chunks": []}
+
+    def produce(step):
+        checkpoint = sim / f"chunk-{step - 1}-{step}-12345678.chk"
+        checkpoint.write_text(str(step))
+        record["chunks"].append(
+            {
+                "start": step - 1,
+                "end": step,
+                "sha256": {checkpoint.name: sha256_file(checkpoint)},
+            }
+        )
+        record.update(step=step, checkpoint=checkpoint.name)
+        commit_checkpoint(sim / "committed.json", record, [checkpoint], runtime.publish)
+
+    return produce, record
+
+
+def test_live_checkpoint_retention_advances_without_a_producer_pause(
+    tmp_path, monkeypatch
+):
+    config, job, context = runtime_job(tmp_path, monkeypatch)
+    with RuntimeFiles(config, context, job.id) as runtime:
+        monkeypatch.setattr(runtime.queue, "start", lambda: None)
+        produce, record = checkpoint_producer(runtime)
+        real_copy = ArtifactSyncQueue._copy_atomically
+        producing = True
+
+        def copy(source, target):
+            real_copy(source, target)
+            if producing and target.suffix == ".chk":
+                produce(record["step"] + 1)
+
+        monkeypatch.setattr(ArtifactSyncQueue, "_copy_atomically", staticmethod(copy))
+        produce(1)
+        frontiers = []
+        for _ in range(12):
+            runtime.queue._copy_pending_once()
+            frontier = json.loads(
+                (runtime.output / "simulation/committed.json").read_text()
+            )["step"]
+            frontiers.append(frontier)
+            assert len(list((runtime.output / "simulation").glob("*.chk"))) <= 4
+        assert frontiers == sorted(set(frontiers))
+        producing = False
+    assert runtime.sync_report()["complete"]
+    assert runtime.retention_report()["complete"]
+    assert len(list((runtime.output / "simulation").glob("*.chk"))) == 3
+    assert len(list((runtime.work / "simulation").glob("*.chk"))) == 3
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_final_cleanup_retries_and_only_warns_after_scientific_success(
+    tmp_path, monkeypatch, recover
+):
+    config, job, context = runtime_job(tmp_path, monkeypatch)
+    original = Path.unlink
+    failures = []
+    denied = context.results_dir / "gamd/simulation/chunk-0-1-12345678.chk"
+
+    def unlink(path, *args, **kwargs):
+        if path == denied and (not recover or not failures):
+            failures.append(1)
+            raise PermissionError("synthetic share deletion denied")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    workflow = GaMDWorkflow(config, role="pilot")
+
+    def science(job, ctx, runtime):
+        monkeypatch.setattr(runtime.queue, "start", lambda: None)
+        produce, _ = checkpoint_producer(runtime)
+        for step in range(1, 5):
+            produce(step)
+            runtime.queue._copy_pending_once()
+        return Result(job.id, "gamd", JobStatus.COMPLETED)
+
+    monkeypatch.setattr(workflow, "_execute", science)
+    result = workflow.run(job, context)
+    assert result.status == JobStatus.COMPLETED
+    assert result.extra["synchronization"]["complete"]
+    assert result.extra["checkpoint_retention"]["complete"] is recover
+    assert len(list((context.results_dir / "gamd/simulation").glob("*.chk"))) == (
+        3 if recover else 4
+    )
+    assert not context.scratch_dir.joinpath(".caddforge-retain").exists()
+    if not recover:
+        assert result.metrics["checkpoint_cleanup_warnings"] == 1
+        assert len(failures) >= 3
+        assert (
+            "checkpoint cleanup remains incomplete"
+            in (Path(job.run_directory) / "worker.log").read_text()
+        )
+
+
+def test_resume_staging_does_not_require_filesystem_metadata_operations(
+    tmp_path, monkeypatch
+):
+    config, job, context = runtime_job(tmp_path, monkeypatch)
+    config.resume = True
+    output = context.results_dir / "gamd"
+    (output / "simulation").mkdir(parents=True)
+    (output / "simulation/checkpoint.chk").write_text("preserved checkpoint bytes")
+
+    def denied(*args, **kwargs):
+        raise PermissionError("filesystem metadata operations forbidden")
+
+    monkeypatch.setattr(shutil, "copystat", denied)
+    workflow = GaMDWorkflow(config, role="replica")
+
+    def execute(job, ctx, runtime):
+        assert (runtime.work / "simulation/checkpoint.chk").read_text() == "preserved checkpoint bytes"
+        return Result(job.id, "gamd", JobStatus.COMPLETED)
+
+    monkeypatch.setattr(workflow, "_execute", execute)
+    result = workflow.run(job, context)
+    assert result.status == JobStatus.COMPLETED
+
+
 def runtime_job(tmp_path, monkeypatch):
     source = tmp_path / "protein.pdb"
     source.write_text("input bytes")
@@ -360,3 +536,15 @@ def test_framework_failure_after_gamd_returns_still_retains_worker_scratch(tmp_p
     assert (context.scratch_subdir("gamd_worker") / "valuable.chk").read_text() == "recover me"
     assert (context.scratch_dir / "recovery-worker.json").exists()
     assert load_result_for_job(job) is None
+
+
+def test_async_campaign_dispatch_does_not_publish_a_failed_scientific_stage(tmp_path, monkeypatch):
+    config, job, context = runtime_job(tmp_path, monkeypatch)
+    workflow = GaMDWorkflow(config, role="root")
+    submitted = []
+    monkeypatch.setattr(workflow, "submit_prepared_job", lambda candidate: submitted.append(candidate.id))
+    monkeypatch.setattr("cadd_md.gamd.workflow.load_result_for_job", lambda candidate: None)
+    with pytest.raises(RuntimeError, match="Asynchronous simulation submitted"):
+        workflow.run(job, context)
+    assert submitted == [job.id]
+    assert not (Path(job.run_directory) / "results/progress.json").exists()

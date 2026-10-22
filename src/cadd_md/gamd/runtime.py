@@ -2,22 +2,28 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import csv
 import json
 import logging
-from pathlib import Path
 import shutil
+import threading
 import time
-from typing import Any, Callable, TypeVar
+from collections.abc import Callable
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from pathlib import Path
+from typing import Any, TypeVar
 from uuid import uuid4
 
-from caddforge.core.artifact_sync import ArtifactSyncQueue, ArtifactSyncReport
+from caddforge.core.artifact_sync import (
+    ArtifactCopy,
+    ArtifactSyncQueue,
+    ArtifactSyncReport,
+)
 from caddforge.core.filesystem import copy_verified
 from caddforge.core.log_sync import LogSync
-from caddforge.core.job_logs import worker_logging
 from caddforge.core.runtime_context import RuntimeContext
 
+from .checkpoints import CHECKPOINTS_TO_KEEP, prune_checkpoints
 from .config import GaMDConfig
 from .preparation import atomic_json
 
@@ -27,21 +33,35 @@ T = TypeVar("T")
 class RuntimeFiles:
     """Keep simulation I/O local; publish closed artifacts without blocking MD."""
 
-    journals = {
-        "committed.json",
-        "pilot_progress.json",
-        "simulation.json",
-        "preparation_summary.json",
-    }
+    journals = frozenset(
+        {
+            "committed.json",
+            "pilot_progress.json",
+            "simulation.json",
+            "preparation_summary.json",
+        }
+    )
 
-    def __init__(self, config: GaMDConfig, context: RuntimeContext, job_id: str) -> None:
+    def __init__(
+        self, config: GaMDConfig, context: RuntimeContext, job_id: str
+    ) -> None:
         self.config, self.context = config, context
         self.output = context.results_dir / "gamd"
         self.work = (
-            context.scratch_subdir(f"gamd_{job_id}") if context.allocated_runtime else self.output
+            context.scratch_subdir(f"gamd_{job_id}")
+            if context.allocated_runtime
+            else self.output
         )
         self.remote = self.work != self.output
-        self.queue = ArtifactSyncQueue(interval_seconds=config.result_sync_interval_seconds)
+        self._cleanup_lock = threading.RLock()
+        self._cleanup_records: dict[Path, dict[str, Any]] = {}
+        self._cleanup_pending: list[dict[str, str]] = []
+        self._cleanup_errors: tuple[tuple[str, str], ...] = ()
+        self.queue = ArtifactSyncQueue(
+            interval_seconds=config.result_sync_interval_seconds,
+            on_published=self._checkpoint_published,
+            on_maintenance=self._maintain_checkpoints,
+        )
         self._seen: dict[Path, tuple[int, int]] = {}
         self._data_targets: set[Path] = set()
         self._journal_targets: set[Path] = set()
@@ -53,7 +73,7 @@ class RuntimeFiles:
         self.text_sync: LogSync
         self.progress_sync: LogSync
 
-    def __enter__(self) -> "RuntimeFiles":
+    def __enter__(self) -> RuntimeFiles:  # noqa: PYI034 - Python 3.10 without typing_extensions
         self.work.mkdir(parents=True, exist_ok=True)
         # Preserve scratch on every abnormal exit, including failures while
         # writing shared metadata. Clear only after verified final persistence.
@@ -81,22 +101,19 @@ class RuntimeFiles:
                 self.work / "simulation/progress.json",
                 self.work / "preparation/preparation_summary.json",
             ],
-            destinations=[self.output / "progress.json", self.output / "preparation_progress.json"],
+            destinations=[
+                self.output / "progress.json",
+                self.output / "preparation_progress.json",
+            ],
             interval_seconds=self.config.log_sync_interval_seconds,
             atomic=True,
         )
         self._stack.enter_context(self.text_sync)
         self._stack.enter_context(self.progress_sync)
-        self._stack.enter_context(
-            worker_logging(
-                "cadd_md", self._stack.enter_context(stdout.open("a", buffering=1)),
-                heartbeat_seconds=self.config.log_sync_interval_seconds,
-            )
-        )
         logging.getLogger(__name__).info("GaMD runtime work directory: %s", self.work)
         return self
 
-    def __exit__(self, *args: Any) -> None:
+    def __exit__(self, *args: object) -> None:
         try:
             self._report = self.queue.finalize()
         finally:
@@ -110,7 +127,9 @@ class RuntimeFiles:
             except OSError:
                 if attempt + 1 == self.config.input_retry_attempts:
                     raise
-                time.sleep(min(self.config.input_retry_delay_seconds * 2**attempt, 30.0))
+                time.sleep(
+                    min(self.config.input_retry_delay_seconds * 2**attempt, 30.0)
+                )
         raise AssertionError("unreachable")
 
     def stage_file(self, source: Path) -> Path:
@@ -158,7 +177,9 @@ class RuntimeFiles:
             if not rows:
                 raise ValueError("Analysis input manifest is empty")
             for row in rows:
-                row["simulation_record"] = str(self.stage_analysis(Path(row["simulation_record"])))
+                row["simulation_record"] = str(
+                    self.stage_analysis(Path(row["simulation_record"]))
+                )
             target = staged.with_name("analysis-input.csv")
             with target.open("w", newline="") as handle:
                 writer = csv.DictWriter(handle, list(rows[0]))
@@ -177,7 +198,9 @@ class RuntimeFiles:
                 filenames.update((chunk["positions"], chunk["bias"]))
         for filename in filenames:
             self.retry_read(
-                lambda name=filename: copy_verified(source.parent / name, staged.parent / name)
+                lambda name=filename: copy_verified(
+                    source.parent / name, staged.parent / name
+                )
             )
             self._public_aliases[staged.parent / filename] = source.parent / filename
         return staged
@@ -185,7 +208,9 @@ class RuntimeFiles:
     def public_value(self, value: Any) -> Any:
         """Translate runtime paths in results/reports back to persistent inputs/outputs."""
         if isinstance(value, dict):
-            return {self.public_value(k): self.public_value(v) for k, v in value.items()}
+            return {
+                self.public_value(k): self.public_value(v) for k, v in value.items()
+            }
         if isinstance(value, list):
             return [self.public_value(v) for v in value]
         if isinstance(value, (Path, str)):
@@ -204,6 +229,15 @@ class RuntimeFiles:
     def publish(self, *, final: bool = False, files: list[Path] | None = None) -> None:
         """Queue immutable files then versioned manifest snapshots, using only local I/O."""
         if not self.remote:
+            for name in ("committed.json", "pilot_progress.json"):
+                path = self.work / "simulation" / name
+                if path.exists():
+                    with self._cleanup_lock:
+                        self._cleanup_records[path.relative_to(self.work)] = json.loads(
+                            path.read_text()
+                        )
+            self._maintain_checkpoints()
+            self.queue.start()
             return
         files = [
             p
@@ -211,13 +245,20 @@ class RuntimeFiles:
             if p.is_file()
             and not any(part.startswith(".") for part in p.relative_to(self.work).parts)
             and not (
-                p.parent == self.work and p.name in {"stdout.log", "stderr.log", "recovery.json"}
+                p.parent == self.work
+                and p.name in {"stdout.log", "stderr.log", "recovery.json"}
             )
             and p.name != "progress.json"
             and (
                 final
                 or p.name
-                not in {"trajectory.dcd", "trajectory.xtc", "bias.csv", "simulation.json", "production_system.xml"}
+                not in {
+                    "trajectory.dcd",
+                    "trajectory.xtc",
+                    "bias.csv",
+                    "simulation.json",
+                    "production_system.xml",
+                }
             )
             and not p.name.endswith(".pending")
         ]
@@ -233,21 +274,32 @@ class RuntimeFiles:
         dependencies: set[Path] = set(self._data_targets)
         for path in files:
             target = self.output / path.relative_to(self.work)
-            stat = path.stat()
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                if path.suffix == ".chk":
+                    continue  # Verified publication may have pruned it during the scan.
+                raise
             signature = (stat.st_size, stat.st_mtime_ns)
             if self._seen.get(path) != signature:
-                immutable = path.suffix in {".npy", ".chk", ".dcd", ".xtc"} or path.name.startswith(
-                    "chunk-"
-                )
+                immutable = path.suffix in {
+                    ".npy",
+                    ".chk",
+                    ".dcd",
+                    ".xtc",
+                } or path.name.startswith("chunk-")
                 required = list(dependencies) if path.name in self.journals else []
                 if (
-                    path.name in {"committed.json", "pilot_progress.json", "simulation.json"}
-                    and (self.output / preparation.relative_to(self.work)) in self._seen_targets()
+                    path.name
+                    in {"committed.json", "pilot_progress.json", "simulation.json"}
+                    and (self.output / preparation.relative_to(self.work))
+                    in self._seen_targets()
                 ):
                     required.append(self.output / preparation.relative_to(self.work))
                 if (
                     path.name == "simulation.json"
-                    and (self.output / commit.relative_to(self.work)) in self._seen_targets()
+                    and (self.output / commit.relative_to(self.work))
+                    in self._seen_targets()
                 ):
                     required.append(self.output / commit.relative_to(self.work))
                 if immutable:
@@ -258,6 +310,8 @@ class RuntimeFiles:
                         target,
                         snapshot_directory=self.work / ".snapshots",
                         depends_on=required,
+                        preserve_pending=path.name
+                        in {"committed.json", "pilot_progress.json"},
                     )
                 self._seen[path] = signature
                 if path.name in self.journals:
@@ -265,6 +319,61 @@ class RuntimeFiles:
             if path.name not in self.journals:
                 dependencies.add(target)
                 self._data_targets.add(target)
+
+    def _checkpoint_published(self, copy: ArtifactCopy) -> None:
+        """Prune against the immutable, verified journal in the sync worker only."""
+        if copy.destination.name not in {"committed.json", "pilot_progress.json"}:
+            return
+        with self._cleanup_lock:
+            self._cleanup_records[copy.destination.relative_to(self.output)] = (
+                json.loads(copy.source.read_text())
+            )
+        self._maintain_checkpoints()
+
+    def _maintain_checkpoints(self) -> bool:
+        """Retry retention against verified journals, even when the engine is quiet."""
+        with self._cleanup_lock:
+            pending = []
+            for relative, record in self._cleanup_records.items():
+                roots = (self.work, self.output) if self.remote else (self.work,)
+                for root in roots:
+                    directory = (root / relative).parent
+                    try:
+                        report = prune_checkpoints(directory, record)
+                        pending.extend(report.pending)
+                    except (OSError, ValueError, KeyError, TypeError) as error:
+                        pending.append({"path": str(directory), "error": str(error)})
+            errors = tuple(sorted((item["path"], item["error"]) for item in pending))
+            if errors != self._cleanup_errors:
+                log = logging.getLogger(__name__)
+                if errors:
+                    log.warning(
+                        "Checkpoint cleanup incomplete; will retry: %s", pending
+                    )
+                elif self._cleanup_errors:
+                    log.info("Checkpoint cleanup recovered; retention is complete")
+            self._cleanup_errors, self._cleanup_pending = errors, pending
+            return not pending
+
+    def retention_report(self) -> dict[str, Any]:
+        """Keep optional cleanup separate from scientific artifact persistence."""
+        with self._cleanup_lock:
+            return {
+                "keep": CHECKPOINTS_TO_KEEP,
+                "complete": not self._cleanup_pending,
+                "pending": list(self._cleanup_pending),
+                "verified": [
+                    {
+                        "journal": str(relative),
+                        "step": record.get("step"),
+                        "elapsed_ns": record.get("elapsed_ns"),
+                        "retained": record.get("checkpoint_retention", {}).get(
+                            "retained", []
+                        ),
+                    }
+                    for relative, record in self._cleanup_records.items()
+                ],
+            }
 
     def _seen_targets(self) -> set[Path]:
         """Return the registered journal destinations without accessing the share."""
@@ -293,6 +402,7 @@ class RuntimeFiles:
             ],
             "logs_complete": self.text_sync.report.complete,
             "progress_complete": self.progress_sync.report.complete,
+            "checkpoint_retention": self.retention_report(),
         }
 
     def release(self) -> None:

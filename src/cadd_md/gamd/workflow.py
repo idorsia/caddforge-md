@@ -2,33 +2,45 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any
-from uuid import uuid4
 import csv
 import hashlib
 import json
 import logging
 import secrets
-import shutil
 import socket
 import traceback
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
 
-from caddforge.core import Job, JobStatus, Result, Workflow
 from caddforge.config import BaseConfig
+from caddforge.core import Job, JobStatus, Result, Workflow
+from caddforge.core.artifact_sync import publish_closed_tree
 from caddforge.core.execution import (
-    default_run_directory,
-    persist_config,
     build_backend,
+    default_run_directory,
     load_result_for_job,
+    persist_config,
 )
 from caddforge.core.job_registry import record_job
+from caddforge.core.reporting import (
+    report_advance,
+    report_stage,
+    reported_workflow,
+)
 from caddforge.core.runtime_context import RuntimeContext, context_from_job
-from caddforge.core.task_graph import Task, TaskRunner, submit_task_graph, read_task_result
+from caddforge.core.task_graph import (
+    Task,
+    TaskRunner,
+    read_task_result,
+    submit_task_graph,
+)
+
+from cadd_md.structure_contract import sha256_file
+
 from .config import GaMDConfig
 from .science import stream_seed
-from cadd_md.structure_contract import sha256_file
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +169,7 @@ class GaMDWorkflow(Workflow):
     def submit(self, **kwargs: Any) -> Job:
         """Python entry point using exactly the CLI/pipeline submission lifecycle."""
         from caddforge.core.execution import submit_workflow
+
         from cadd_md.tool import GaMDTool
 
         return submit_workflow(
@@ -220,6 +233,7 @@ class GaMDWorkflow(Workflow):
                 "repeats": 1,
                 "backend": job.backend,
                 "job_name": f"{self.config.job_name or 'gamd'}-pilot",
+                "export_results": False,
             },
         )
         pilot_workflow = GaMDWorkflow(pilot_config, role="pilot", master_seed=master)
@@ -234,6 +248,7 @@ class GaMDWorkflow(Workflow):
                     "repeats": 1,
                     "backend": job.backend,
                     "job_name": f"{self.config.job_name or 'gamd'}-replica-{i}",
+                    "export_results": False,
                 },
             )
             child_workflow = GaMDWorkflow(
@@ -259,6 +274,7 @@ class GaMDWorkflow(Workflow):
             seeds=[c.metadata["seed"] for c in replicas],
             replica_job_ids=[c.id for c in replicas],
             pilot_job_id=pilot.id,
+            results_export_include_children=True,
         )
         return submit_task_graph(
             job,
@@ -277,15 +293,20 @@ class GaMDWorkflow(Workflow):
         )
 
     def run(self, job: Job, context: RuntimeContext | None = None) -> Result:
-        """Execute locally with resilient background publication on allocated nodes."""
+        """Dispatch orchestration separately from the reporting scope of scientific workers."""
         if self.role == "root" and self.config.mode == "simulate":
             self.submit_prepared_job(job)
             result = load_result_for_job(job)
             if result is None:
                 raise RuntimeError("Asynchronous simulation submitted; inspect its parent Job")
             return result
-        from .runtime import RuntimeFiles
+        return self._run_worker(job, context)
+
+    @reported_workflow(__name__.split(".")[0])
+    def _run_worker(self, job: Job, context: RuntimeContext | None = None) -> Result:
+        """Execute scientific work with shared activity and stage reporting."""
         from .preparation import atomic_json
+        from .runtime import RuntimeFiles
 
         context = context or context_from_job(job)
         job.status = JobStatus.RUNNING
@@ -298,7 +319,9 @@ class GaMDWorkflow(Workflow):
 
                     def restore() -> None:
                         if runtime.output.exists():
-                            shutil.copytree(runtime.output, runtime.work, dirs_exist_ok=True)
+                            report = publish_closed_tree(runtime.output, runtime.work)
+                            if not report.complete:
+                                raise OSError("GaMD resume inputs could not be fully staged")
 
                     runtime.retry_read(restore)
                 self.config = runtime.stage_config(
@@ -322,9 +345,20 @@ class GaMDWorkflow(Workflow):
             runtime.publish(final=True)
         sync = runtime.sync_report()
         result.extra["synchronization"] = sync
+        result.extra["checkpoint_retention"] = sync["checkpoint_retention"]
+        if not sync["checkpoint_retention"]["complete"]:
+            result.metrics["checkpoint_cleanup_warnings"] = len(
+                sync["checkpoint_retention"]["pending"]
+            )
+            logger.warning(
+                "Optional checkpoint cleanup remains incomplete: %s",
+                sync["checkpoint_retention"]["pending"],
+            )
         result.paths = runtime.public_value(result.paths)
         result.paths["output_dir"] = runtime.output
-        result.paths.update(stdout_log=context.stdout_path, stderr_log=context.stderr_path)
+        result.paths.update(
+            stdout_log=context.stdout_path, stderr_log=context.stderr_path
+        )
         complete = sync["complete"] and sync["logs_complete"]
         if not complete:
             result.status = JobStatus.FAILED
@@ -422,8 +456,8 @@ class GaMDWorkflow(Workflow):
 
     def _execute(self, job: Job, context: RuntimeContext, runtime: Any) -> Result:
         """Run scientific work without synchronous writes to persistent storage."""
-        from .preparation import prepare_system
         from .engine import run_pilot, run_replica
+        from .preparation import prepare_system
 
         work = runtime.work
         if self.role == "finalize" and self.config.mode != "analyze":
@@ -434,11 +468,13 @@ class GaMDWorkflow(Workflow):
         extra: dict[str, Any] = {"role": self.role}
         if self.config.mode == "analyze":
             from .analysis import analyze_gamd
-            from .trajectory import export_ensemble, TRAJECTORY_SCOPE
+            from .trajectory import TRAJECTORY_SCOPE, export_ensemble
 
             source = runtime.stage_analysis(self.config.source_result_path)
+            report_stage("trajectory-export", summary="Exporting retained production frames")
             paths.update(export_ensemble(source, work, trajectory_format=self.config.trajectory_format))
             extra["trajectory_scope"] = TRAJECTORY_SCOPE
+            report_stage("analysis", summary="Analyzing the retained ensemble")
             report = analyze_gamd(
                 source,
                 self.config.analysis,
@@ -462,6 +498,7 @@ class GaMDWorkflow(Workflow):
                     pilot_result, calibration, runtime
                 )
                 extra["preparation_source_job_id"] = pilot_result.job_id
+            report_stage("preparation", summary=f"Preparing {self.role} inputs")
             logger.info("Starting %s preparation (replica index %s)", self.role, self.replica_index)
             prepared = prepare_system(preparation_config, work / "preparation", master)
             if self.role == "pilot":
@@ -520,18 +557,21 @@ class GaMDWorkflow(Workflow):
                     paths["preparation_summary"]
                 )
             extra["model_hash"] = prepared.summary["model_hash"]
+        report_stage("publication", summary="Synchronizing closed scientific artifacts")
         logger.info("Finished %s; finalizing synchronization", self.role)
         return Result(job.id, self.tool_name, JobStatus.COMPLETED, metrics, paths, extra)
 
     def _finalize(self, job: Job, context: RuntimeContext, runtime: Any) -> Result:
         """Retain every child outcome and analyze only a complete ensemble."""
-        from .preparation import atomic_json
         from .analysis import analyze_gamd
+        from .preparation import atomic_json
 
         out = runtime.work
         out.mkdir(parents=True, exist_ok=True)
+        report_stage("reduction", len(self.replica_jobs) or None, unit="replica outcomes", summary="Collecting committed replica results")
         entries, failures = [], []
         for i, child in enumerate(self.replica_jobs):
+            report_advance(i)
             result = runtime.retry_read(lambda: read_task_result(child))
             status = result.status if result else JobStatus.FAILED
             if status != JobStatus.COMPLETED:
@@ -570,14 +610,31 @@ class GaMDWorkflow(Workflow):
         }
         status = JobStatus.FAILED if failures else JobStatus.COMPLETED
         pilot = runtime.retry_read(lambda: read_task_result(self.pilot_job))
+        cleanup_warnings = []
+        for child in [self.pilot_job, *self.replica_jobs]:
+            child_result = runtime.retry_read(lambda task=child: read_task_result(task))
+            if child_result is not None:
+                retention = child_result.extra.get("checkpoint_retention", {})
+                if retention.get("complete") is False:
+                    cleanup_warnings.append({"job_id": child.id, **retention})
+        if cleanup_warnings:
+            extra["child_checkpoint_retention_warnings"] = cleanup_warnings
+            metrics["checkpoint_cleanup_warnings"] = len(cleanup_warnings)
+            logger.warning(
+                "Checkpoint cleanup incomplete in %s child jobs; scientific results remain usable",
+                len(cleanup_warnings),
+            )
         if pilot is None or pilot.status != JobStatus.COMPLETED:
             status = JobStatus.FAILED
             extra["pilot_failed"] = True
         if status == JobStatus.COMPLETED:
             try:
-                from .trajectory import export_ensemble, TRAJECTORY_SCOPE
+                from .trajectory import TRAJECTORY_SCOPE, export_ensemble
 
                 staged_manifest = runtime.stage_analysis(manifest)
+                report_stage(
+                    "trajectory-export", summary="Exporting retained production frames"
+                )
                 paths.update(export_ensemble(
                     staged_manifest, out, trajectory_format=self.config.trajectory_format,
                 ))
@@ -605,6 +662,7 @@ class GaMDWorkflow(Workflow):
                 analysis_dir = out / "analysis"
                 if analysis_dir.exists() and any(analysis_dir.iterdir()):
                     analysis_dir = out / f"analysis-{uuid4().hex[:8]}"
+                report_stage("analysis", summary="Analyzing the retained ensemble")
                 report = analyze_gamd(
                     staged_manifest,
                     analysis,

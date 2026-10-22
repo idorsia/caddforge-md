@@ -2,27 +2,28 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Any
 import csv
 import hashlib
 import json
 import logging
 import uuid
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 from caddforge.core.progress import StageProgress
 
+from .checkpoints import commit_checkpoint
 from .config import GaMDConfig
 from .preparation import PreparedSystem, atomic_json
-from .science import stream_seed, parameters, parameter_record, dual_bias
+from .science import dual_bias, parameter_record, parameters, stream_seed
 
 logger = logging.getLogger(__name__)
 
 
 def _progress(
     config: GaMDConfig, stage: str, total: int, out: Path | None,
-    *, initial: int = 0,
+    *, initial: int = 0, **details: Any,
 ) -> StageProgress:
     def snapshot(record: dict[str, Any]) -> None:
         record.update(
@@ -35,8 +36,8 @@ def _progress(
     logger.info("Entering %s: target duration %.6g ns", stage, total * config.timestep_fs / 1e6)
     return StageProgress(
         stage, total, initial=initial, logger=logger,
-        interval_seconds=config.log_sync_interval_seconds,
-        on_update=snapshot if out is not None else None,
+        interval_seconds=config.progress_update_interval_seconds,
+        on_update=snapshot if out is not None else None, **details,
     )
 
 
@@ -89,8 +90,9 @@ def check_state(simulation: Any, cutoff: float, solute_indices: list[int]) -> An
         protein = xyz[solute_indices]
         lengths = np.diag(box)
         if np.any(lengths - np.ptp(protein, axis=0) <= cutoff):
-            from scipy.spatial import cKDTree
             from itertools import product
+
+            from scipy.spatial import cKDTree
 
             tree = cKDTree(protein)
             for offset in product((-1, 0, 1), repeat=3):
@@ -116,6 +118,8 @@ def initial_relaxation(
     simulation.context.setPositions(prepared.positions)
     simulation.context.applyConstraints(1e-6)
     simulation.context.computeVirtualSites()
+    from caddforge.core.reporting import report_stage
+    report_stage(label + "/minimization", summary="Energy minimization; convergence duration is unknown")
     logger.info("%s/minimization: starting (up to 10000 iterations; ETA unavailable)", label)
     simulation.minimizeEnergy(maxIterations=10000)
     logger.info("%s/minimization: finished", label)
@@ -212,6 +216,7 @@ def run_pilot(
         simulation.context.reinitialize(preserveState=False)
         simulation.loadCheckpoint(str(out / journal["checkpoint"]))
         simulation.currentStep = journal["step"]
+        commit_checkpoint(journal_path, journal, [], publish)
     else:
         initial_relaxation(simulation, prepared, config, master, "pilot", out)
         barostat.setFrequency(25)
@@ -222,6 +227,8 @@ def run_pilot(
         config, "pilot/NPT (ETA to maximum duration; may converge earlier)",
         config.steps(config.phases.pilot_max_ns * 1000), out,
         initial=config.steps(journal["elapsed_ns"] * 1000) if journal["elapsed_ns"] else 0,
+        eta_scope="maximum pilot duration; may converge earlier; excludes scheduler wait",
+        eta_kind="maximum-duration",
     )
     while not converged and journal["elapsed_ns"] < config.phases.pilot_max_ns - 1e-10:
         volumes, energies = [], []
@@ -250,9 +257,7 @@ def run_pilot(
             step=simulation.currentStep,
             checkpoint_sha256=hashlib.sha256((out / filename).read_bytes()).hexdigest(),
         )
-        atomic_json(journal_path, journal)
-        if publish:
-            publish(files=[out / filename, journal_path])
+        commit_checkpoint(journal_path, journal, [out / filename], publish)
         converged = _pilot_converged(journal, config)
         logger.info(
             "pilot/NPT: completed %.1f ns; volume=%.3f nm^3; volume screen=%s",
@@ -288,9 +293,12 @@ def run_pilot(
 def make_integrator(config: GaMDConfig, system: Any, seed: int) -> Any:
     """Build the reviewed lower-bound integrator with explicit cumulative counters."""
     from openmm import unit
+
+    from .vendor.langevin.dihedral_boost_integrators import (
+        LowerBoundIntegrator as Dihedral,
+    )
     from .vendor.langevin.dual_boost_integrators import LowerBoundIntegrator as Dual
     from .vendor.langevin.total_boost_integrators import LowerBoundIntegrator as Total
-    from .vendor.langevin.dihedral_boost_integrators import LowerBoundIntegrator as Dihedral
 
     for force in system.getForces():
         force.setForceGroup(
@@ -411,9 +419,12 @@ def run_replica(
             for name, digest in chunk["sha256"].items():
                 if hashlib.sha256((out / name).read_bytes()).hexdigest() != digest:
                     raise ValueError("Committed trajectory/checkpoint checksum mismatch")
+        if manifest["checkpoint"] not in manifest["chunks"][-1]["sha256"]:
+            raise ValueError("Latest checkpoint has no committed checksum")
         simulation = app.Simulation(prepared.topology, prepared.system, integrator, p, props)
         simulation.loadCheckpoint(str(out / manifest["checkpoint"]))
         simulation.currentStep = manifest["step"]
+        commit_checkpoint(manifest_path, manifest, [], publish)
     else:
         warm_integrator = mm.LangevinMiddleIntegrator(
             config.temperature_kelvin * unit.kelvin,
@@ -550,23 +561,19 @@ def run_replica(
         chunk["sha256"] = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
         manifest["chunks"].append(chunk)
         manifest.update(step=end, checkpoint=checkpoint.name)
-        atomic_json(manifest_path, manifest)
+        commit_checkpoint(
+            manifest_path,
+            manifest,
+            [
+                *files,
+                *([out / "boost_parameters.json"] if (out / "boost_parameters.json").exists() else []),
+            ],
+            publish,
+        )
         progress.update(
             end - phase_start, force=True,
             step=end, total_steps=boundaries[-1], replica_index=replica_index,
         )
-        if publish:
-            publish(
-                files=[
-                    *files,
-                    manifest_path,
-                    *(
-                        [out / "boost_parameters.json"]
-                        if (out / "boost_parameters.json").exists()
-                        else []
-                    ),
-                ]
-            )
     topology = out / "topology.pdb"
     logger.info("%s/export: assembling complete production trajectory from committed frames", label)
     with topology.open("w") as handle:

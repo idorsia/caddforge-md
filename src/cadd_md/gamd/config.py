@@ -170,7 +170,10 @@ class GaMDConfig(BaseConfig):
     trajectory_format: Literal["xtc", "dcd"] = Field(
         default="xtc", description="Exchange trajectory format for replica and combined exports."
     )
-    checkpoint_interval_ps: Positive = 100.0
+    checkpoint_interval_ps: Positive = Field(
+        default=100.0,
+        description="Replica checkpoint interval in ps; retain the latest three after safe publication.",
+    )
     log_sync_interval_seconds: int = Field(default=30, ge=1, le=3600)
     result_sync_interval_seconds: Positive = 5.0
     input_retry_attempts: int = Field(default=3, ge=1, le=20)
