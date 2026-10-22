@@ -12,6 +12,7 @@ from .inducia.workflow import InduciaConfig, InduciaWorkflow
 from .openbpmd.workflow import OpenBPMDConfig, OpenBPMDWorkflow
 from .fix_structure.workflow import FixStructureConfig, FixStructureWorkflow
 from .plain_md.workflow import PlainMDConfig, PlainMDWorkflow
+from .trajectory_analysis import TrajectoryAnalysisConfig, TrajectoryAnalysisWorkflow
 from .minimize import MinimizeConfig, MinimizeWorkflow
 from .gamd import GaMDConfig, GaMDWorkflow
 
@@ -128,7 +129,12 @@ class PlainMDTool(ToolPlugin):
     workflow_cls = PlainMDWorkflow
     input_ports = (
         InputPort("system", ArtifactKind.COMPLEX_STRUCTURE, "system_pdb_path"),
-        InputPort("molecules", ArtifactKind.MOLECULE_COLLECTION, "molecule_sdf_paths"),
+        InputPort(
+            "molecules",
+            ArtifactKind.MOLECULE_COLLECTION,
+            "molecule_sdf_paths",
+            required=False,
+        ),
         InputPort("checkpoint", ArtifactKind.FILE, "checkpoint_path", required=False),
         InputPort(
             "original_trajectory",
@@ -138,11 +144,62 @@ class PlainMDTool(ToolPlugin):
         ),
     )
     output_ports = (
-        OutputPort("trajectory", ArtifactKind.FILE, "trajectory"),
-        OutputPort("prepared_structure", ArtifactKind.FILE, "prepared_structure"),
-        OutputPort("minimized_structure", ArtifactKind.FILE, "minimized_structure"),
-        OutputPort("checkpoint", ArtifactKind.FILE, "checkpoint"),
-        OutputPort("output_dir", ArtifactKind.DIRECTORY, "output_dir"),
+        OutputPort("trajectory", ArtifactKind.FILE, "trajectory", required=False),
+        OutputPort(
+            "prepared_structure",
+            ArtifactKind.FILE,
+            "prepared_structure",
+            required=False,
+        ),
+        OutputPort(
+            "minimized_structure",
+            ArtifactKind.FILE,
+            "minimized_structure",
+            required=False,
+        ),
+        OutputPort("checkpoint", ArtifactKind.FILE, "checkpoint", required=False),
+        OutputPort("output_dir", ArtifactKind.DIRECTORY, "output_dir", required=False),
+        OutputPort("topology", ArtifactKind.FILE, "topology", required=False),
+        OutputPort("state_data", ArtifactKind.FILE, "state_data", required=False),
+        OutputPort("simulation_manifest", ArtifactKind.FILE, "simulation_manifest"),
+        OutputPort(
+            "replicas_manifest", ArtifactKind.FILE, "replicas_manifest", required=False
+        ),
+    )
+
+
+class TrajectoryAnalysisTool(ToolPlugin):
+    """Reusable streaming trajectory analysis and bounded playback artifacts."""
+
+    section = "md"
+    name = "trajectory-analysis"
+    config_cls = TrajectoryAnalysisConfig
+    workflow_cls = TrajectoryAnalysisWorkflow
+    input_ports = (
+        InputPort(
+            "sources",
+            ArtifactKind.FILE,
+            "sources",
+            runtime_selector="sources[].trajectory_path",
+        ),
+        InputPort(
+            "topologies",
+            ArtifactKind.FILE,
+            "sources",
+            runtime_selector="sources[].topology_path",
+        ),
+        InputPort(
+            "state_data",
+            ArtifactKind.FILE,
+            "sources",
+            required=False,
+            runtime_selector="sources[].state_data_path",
+        ),
+        InputPort("reference", ArtifactKind.FILE, "reference_path", required=False),
+    )
+    output_ports = (
+        OutputPort("analysis_manifest", ArtifactKind.FILE, "analysis_manifest"),
+        OutputPort("analysis_dir", ArtifactKind.DIRECTORY, "analysis_dir"),
     )
 
 

@@ -21,6 +21,7 @@ not published release claims.
 - [`cluster-representative`](#tool-cluster-representative)
 - [`gamd`](#tool-gamd)
 - [`plain-md`](#tool-plain-md)
+- [`trajectory-analysis`](#tool-trajectory-analysis)
 - [`openbpmd`](#tool-openbpmd)
 - [`grand`](#tool-grand)
 - [`inducia`](#tool-inducia)
@@ -1072,6 +1073,93 @@ Repeat jobs in the unreleased 0.14.0 source use core's shared execution graph.
 Slurm submits all children and an explicit all-done finalizer; local execution
 uses one serial, optionally detached coordinator. Parent results are published
 without requiring a status query.
+
+## Tool: `trajectory-analysis`
+
+This reusable tool is part of the coordinated **unreleased source changes**. It analyzes
+explicit topology/trajectory pairs from plain MD or other compatible producers. It is
+available in the GUI catalog and through the CLI/Python API; it does not change a source
+simulation or its status. From a completed plain-MD result, choose **Analyze trajectory**
+to prefill exact files, review selections, choose a CPU compute profile and submit a
+separate job. Source results list related analyses. For a failed repeat parent, open a
+completed child under Tasks to analyze that child's committed trajectory.
+
+```bash
+caddforge show-config md trajectory-analysis
+caddforge run md trajectory-analysis --config trajectory-analysis.yaml
+caddforge logs JOB_ID --follow
+```
+
+```yaml
+backend: local
+sources:
+  - id: replica_1
+    topology_path: runs/example/results/output/topology.json
+    trajectory_path: runs/example/results/output/traj.xtc
+    trajectory_format: xtc
+    state_data_path: runs/example/results/output/state-data.csv
+    source_job_id: null
+    frame_time_segments: []
+    segment_start_frames: []
+source_job_ids: []
+start_frame: 0
+stop_frame: null
+stride: 1
+fit_selection: protein and backbone
+rmsd_selection: protein and backbone
+rmsf_selection: protein and name CA
+reference_path: null
+reconstruct_pbc: true
+preview_selection: not water
+preview_max_frames: 500
+preview_max_bytes: 67108864
+chunk_frames: 100
+```
+
+Replace example paths with real, explicitly paired files. `topology.json` from plain MD
+records the actual engine atom order, residue identity and bonds, with unspecified bond
+orders retained as unknown. PSF and Amber topologies are also supported. Coordinate-only
+PDB/mmCIF topologies cannot establish authoritative periodic connectivity; provide a
+bonded topology for periodic reconstruction. Matching atom counts alone cannot prove
+that independently supplied topology/trajectory files have the same atom order.
+
+Selections use MDTraj syntax. By default, all selected saved frames contribute: there
+is **no automatic equilibration discard**. The range uses zero-based source indices,
+an exclusive stop and a stride in saved frames. Replicas and restart segments remain
+independent, including monotonic execution boundaries recorded by the producer and
+nonmonotonic saved-time boundaries. Frames skipped by stride cannot hide a restart.
+For resumed/appended XTC, producer engine-time mappings correct native timestamp
+offsets in the analysis while preserving the source file bytes; the mapping is recorded
+in provenance. Without a producer mapping, analysis uses the saved trajectory times.
+
+The default fit/RMSD atoms are protein backbone atoms; RMSD is measured against the
+first selected saved frame in each segment, in Å. Cα RMSF is the square root of population
+variance around each segment's aligned mean, also in Å. Explicit Amber protonation-state
+residues are included. RMSF plots use topology residue numbers on the x axis, preserving
+numbering gaps and showing separate plots for different chains (numbered from 1 in topology
+order). Atom-level values remain unchanged even when multiple selected atoms belong to one
+residue. The CSV retains atom indices and adds explicit residue-number and zero-based
+chain-index columns. Existing GUI analyses use committed residue mappings where complete;
+otherwise the GUI retains the atom-index axis with guidance to rerun only the analysis.
+An optional common single-frame reference must match exact ordered
+atom identities. Nonprotein systems need explicit fit/RMSD/RMSF selections. Periodic
+molecules are made whole using recorded bonds and imaged around explicit fitting anchors
+before fitting; invalid connectivity or selections produce an actionable error.
+
+Analysis uses streaming reads and bounded coordinate accumulation. It writes full RMSD
+and RMSF CSVs, native state-data CSV, plots and per-source provenance. Temperature,
+potential energy, density and box-volume plots use the native OpenMM CSV's declared
+units, never values inferred from XTC coordinates. Native thermodynamic plots retain
+all recorded state samples, independently of structural frame slicing. The manifest and provenance record
+source hashes, software versions, exact selections, frame range, references, segment
+boundaries and preview-to-source atom/frame mappings.
+
+The GUI plots bounded series and downloads full CSVs. Molecular playback uses an
+independently sampled preview with a shared budget of at most 500 frames and 64 MiB
+of raw coordinates across replicas. Source frame/time/segment remain visible. The PSF preview
+preserves connectivity; bond orders are unspecified. The original simulation's XTC,
+topology and checkpoint remain unchanged. Free energies, clustering and ligand-contact
+analysis are outside this tool's scope.
 
 ## Tool: `openbpmd`
 

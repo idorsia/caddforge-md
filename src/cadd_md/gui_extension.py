@@ -7,19 +7,20 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter
-
 from caddforge.core.job import Job
 from caddforge.core.result import Result
 from caddforge.gui import (
+    GuiFieldGroup,
     GuiNavItem,
     GuiRemoteModule,
-    GuiToolSpec,
-    GuiFieldGroup,
+    GuiResultActionSpec,
     GuiResultView,
+    GuiToolSpec,
 )
+from fastapi import APIRouter
 
 from .gui_api.openbpmd_api import router as openbpmd_router
+from .trajectory_analysis.gui import analysis_draft, analysis_view
 
 router = APIRouter()
 router.include_router(openbpmd_router)
@@ -46,6 +47,106 @@ class MDGuiExtension:
     """GUI extension manifest for MD tools."""
 
     tools = (
+        GuiToolSpec(
+            "md/plain-md",
+            "Plain MD",
+            "Run conventional OpenMM molecular dynamics with independent replicas and exact trajectory provenance.",
+            "Molecular dynamics",
+            "activity",
+            groups=(
+                GuiFieldGroup(
+                    "System",
+                    ("system_pdb_path", "molecule_sdf_paths"),
+                    step="inputs",
+                    description="Supply the system PDB and optional SDF templates for nonstandard molecules.",
+                ),
+                GuiFieldGroup(
+                    "Checkpoint continuation",
+                    ("checkpoint_path", "original_trajectory_path"),
+                    step="inputs",
+                    advanced=True,
+                    description="Use matching preparation, force fields and runtime. Without an original trajectory only new frames are saved. Restart job reuses recorded inputs; select a checkpoint explicitly for continuation.",
+                ),
+                GuiFieldGroup(
+                    "Simulation",
+                    (
+                        "simulation_time_ns",
+                        "repeats",
+                        "temperature",
+                        "pressure",
+                        "seed",
+                    ),
+                    description="Duration is per replica. Replicas receive independent reproducible seeds.",
+                ),
+                GuiFieldGroup(
+                    "System preparation",
+                    ("system_preparation_mode", "nonbonded_cutoff"),
+                ),
+                GuiFieldGroup(
+                    "Solvation",
+                    ("ph", "padding", "ionic_strength"),
+                    show_when={"system_preparation_mode": "solvate"},
+                ),
+                GuiFieldGroup(
+                    "Prepared system",
+                    ("prepared_box_margin",),
+                    show_when={"system_preparation_mode": "prepared"},
+                    description="Reconstructs a snug orthorhombic periodic box from the supplied coordinates plus this margin; the original PDB box is not retained.",
+                ),
+                GuiFieldGroup("Pressure coupling", ("barostat", "barostat_frequency")),
+                GuiFieldGroup(
+                    "Membrane pressure coupling",
+                    ("membrane_surface_tension", "membrane_xy_mode", "membrane_z_mode"),
+                    show_when={"barostat": "membrane"},
+                ),
+            ),
+            results=(GuiResultView("metrics"),),
+            result_actions=(
+                GuiResultActionSpec(
+                    "analyze-trajectory",
+                    "Analyze trajectory",
+                    "md/trajectory-analysis",
+                    analysis_draft,
+                ),
+            ),
+        ),
+        GuiToolSpec(
+            "md/trajectory-analysis",
+            "Trajectory analysis",
+            "Analyze saved trajectories with structural metrics, native thermodynamics and bounded molecular playback.",
+            "Molecular dynamics",
+            "activity",
+            groups=(
+                GuiFieldGroup(
+                    "Trajectory sources",
+                    ("sources", "reference_path"),
+                    step="inputs",
+                    description="Pair each trajectory with its exact ordered, bonded topology. Analyze trajectory on a simulation result prefills these files.",
+                ),
+                GuiFieldGroup(
+                    "Saved frame range",
+                    ("start_frame", "stop_frame", "stride"),
+                    description="Zero-based source frames; stop is exclusive. All saved frames are included by default.",
+                ),
+                GuiFieldGroup(
+                    "Structural analysis",
+                    (
+                        "fit_selection",
+                        "rmsd_selection",
+                        "rmsf_selection",
+                        "reconstruct_pbc",
+                    ),
+                    description="MDTraj selection syntax. Protein defaults: backbone fit/RMSD to the first selected frame, Cα RMSF around the aligned mean. Nonprotein systems require explicit selections.",
+                ),
+                GuiFieldGroup(
+                    "Playback preview",
+                    ("preview_selection", "preview_max_frames", "preview_max_bytes"),
+                    description="Preview sampling is independent of analysis stride. Full metrics remain available as CSV.",
+                ),
+            ),
+            results=(GuiResultView("timeseries"), GuiResultView("trajectory")),
+            analysis_adapter=analysis_view,
+        ),
         GuiToolSpec(
             "md/openbpmd",
             "OpenBPMD",
