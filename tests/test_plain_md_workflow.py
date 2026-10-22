@@ -156,6 +156,10 @@ def test_tool_metadata_points_to_plain_md_classes(tmp_path: Path) -> None:
     assert PlainMDTool.config_cls is PlainMDConfig
     assert PlainMDTool.workflow_cls is PlainMDWorkflow
     assert {port.name: port.result_path_key for port in PlainMDTool.output_ports} == {
+        "simulation_manifest": "simulation_manifest",
+        "topology": "topology",
+        "state_data": "state_data",
+        "replicas_manifest": "replicas_manifest",
         "trajectory": "trajectory",
         "prepared_structure": "prepared_structure",
         "minimized_structure": "minimized_structure",

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import errno
 import json
 import logging
 import os
@@ -15,32 +14,41 @@ from pathlib import Path
 from typing import Any, Iterator, Literal
 from uuid import uuid4
 
-from pydantic import Field, model_validator
-
 from caddforge.config import BaseConfig
+from caddforge.core.artifact_sync import ArtifactSyncQueue, publish_closed_tree
 from caddforge.core.artifacts import InputPort
 from caddforge.core.compression import logical_suffix
 from caddforge.core.execution import (
     BackendOptions,
     build_backend,
+    default_run_directory,
     load_result_for_job,
     prepare_runtime_callable,
 )
+from caddforge.core.filesystem import atomic_write_json, copy_verified
 from caddforge.core.job import Job, JobStatus
 from caddforge.core.job_registry import record_job, update_status
+from caddforge.core.lifecycle import execute_job
+from caddforge.core.reporting import current_reporter, reported_workflow
 from caddforge.core.result import Result
-
-from .seed_gen import generate_replica_seeds
 from caddforge.core.runtime_context import (
     RuntimeContext,
     context_from_job,
     invoke_with_optional_context,
 )
 from caddforge.core.workflow import Workflow
+from pydantic import Field, model_validator
+
+from .reporting import ReporterObserver, Tee
+from .seed_gen import generate_replica_seeds
 
 logger = logging.getLogger(__name__)
 
 CHECKPOINT_NAME = "checkpoint.chk"
+
+
+class OutputMetadataError(RuntimeError):
+    """Observability/persistence must not initiate a scientific checkpoint retry."""
 
 
 class PlainMDConfig(BaseConfig):
@@ -60,13 +68,17 @@ class PlainMDConfig(BaseConfig):
         description="How to prepare the input system before simulation.",
     )
     padding: float = Field(default=1.0, gt=0, description="Solvent box padding in nm.")
-    ionic_strength: float = Field(default=0.15, ge=0, description="NaCl ionic strength in molar.")
+    ionic_strength: float = Field(
+        default=0.15, ge=0, description="NaCl ionic strength in molar."
+    )
     prepared_box_margin: float = Field(
         default=0.0,
         ge=0,
         description="Extra margin in nm added on each side of a prepared-system snug box.",
     )
-    nonbonded_cutoff: float = Field(default=1.0, gt=0, description="Nonbonded cutoff in nm.")
+    nonbonded_cutoff: float = Field(
+        default=1.0, gt=0, description="Nonbonded cutoff in nm."
+    )
     barostat: Literal["isotropic", "membrane"] = Field(
         default="isotropic",
         description="Pressure-coupling barostat mode.",
@@ -89,12 +101,22 @@ class PlainMDConfig(BaseConfig):
         gt=0,
         description="Frequency in MD steps for attempted Monte Carlo barostat moves.",
     )
-    temperature: float = Field(default=300.0, gt=0, description="Simulation temperature in K.")
-    step_size_fs: int = Field(default=4, gt=0, description="Integrator time step in fs.")
-    simulation_time_ns: float = Field(default=1.0, gt=0, description="Simulation time in ns.")
+    temperature: float = Field(
+        default=300.0, gt=0, description="Simulation temperature in K."
+    )
+    step_size_fs: int = Field(
+        default=4, gt=0, description="Integrator time step in fs."
+    )
+    simulation_time_ns: float = Field(
+        default=1.0, gt=0, description="Simulation time in ns."
+    )
 
-    trajectory_filename: str = Field(default="traj.xtc", description="Trajectory filename.")
-    report_interval: int = Field(default=10000, gt=0, description="Reporter interval in MD steps.")
+    trajectory_filename: str = Field(
+        default="traj.xtc", description="Trajectory filename."
+    )
+    report_interval: int = Field(
+        default=10000, gt=0, description="Reporter interval in MD steps."
+    )
     checkpoint_interval: int = Field(
         default=5000, gt=0, description="Checkpoint interval in MD steps."
     )
@@ -150,12 +172,21 @@ class PlainMDConfig(BaseConfig):
                 raise ValueError("molecule_sdf_paths entries must be .sdf files.")
         if self.checkpoint_path is not None and not self.checkpoint_path.exists():
             raise ValueError(f"checkpoint_path not found: {self.checkpoint_path}")
-        if self.original_trajectory_path is not None and not self.original_trajectory_path.exists():
-            raise ValueError(f"original_trajectory_path not found: {self.original_trajectory_path}")
+        if (
+            self.original_trajectory_path is not None
+            and not self.original_trajectory_path.exists()
+        ):
+            raise ValueError(
+                f"original_trajectory_path not found: {self.original_trajectory_path}"
+            )
         if not self.trajectory_filename.strip():
             raise ValueError("trajectory_filename must not be empty.")
         if Path(self.trajectory_filename).name != self.trajectory_filename:
             raise ValueError("trajectory_filename must be a filename, not a path.")
+        if Path(
+            self.output_dir_name
+        ).name != self.output_dir_name or self.output_dir_name in {".", ".."}:
+            raise ValueError("output_dir_name must be a directory name, not a path")
         if not self.output_dir_name.strip():
             raise ValueError("output_dir_name must not be empty.")
 
@@ -220,8 +251,7 @@ class PlainMDWorkflow(Workflow):
     def _default_run_directory(self, job_id: str) -> Path:
         if self.config.run_directory:
             return Path(self.config.run_directory)
-        date_folder = datetime.now().astimezone().date().isoformat()
-        return Path("runs") / date_folder / job_id
+        return default_run_directory("runs", job_id)
 
     def prepare_job(self) -> Job:
         job_id = uuid4().hex
@@ -330,7 +360,11 @@ class PlainMDWorkflow(Workflow):
         run_dir = Path(job.run_directory).resolve()
         seeds = generate_replica_seeds(self.config.seed, self.config.repeats)
         pad_width = len(str(self.config.repeats - 1))
-        job.metadata.update(repeats=self.config.repeats, seeds=seeds)
+        job.metadata.update(
+            repeats=self.config.repeats,
+            seeds=seeds,
+            results_export_include_children=True,
+        )
         tasks = []
         for i, seed in enumerate(seeds):
             child_config = self.config.model_copy(
@@ -338,6 +372,7 @@ class PlainMDWorkflow(Workflow):
                 update={
                     "seed": seed,
                     "repeats": 1,
+                    "export_results": False,
                     "backend": job.backend,
                     "run_directory": run_dir / f"replica_{i:0{pad_width}d}",
                 },
@@ -346,7 +381,12 @@ class PlainMDWorkflow(Workflow):
             child_job = child_wf.prepare_job()
             child_job.metadata.update(parent_job_id=job.id, replica_index=i, seed=seed)
             tasks.append(
-                Task(child_job, child_config, child_wf.run, input_ports=runtime_input_ports)
+                Task(
+                    child_job,
+                    child_config,
+                    child_wf.run,
+                    input_ports=runtime_input_ports,
+                )
             )
         return submit_task_graph(
             job,
@@ -363,16 +403,21 @@ class PlainMDWorkflow(Workflow):
             emit=emit,
         )
 
-    def _finalize_repeat_job(self, job: Job, context: RuntimeContext | None = None) -> Result:
+    def _finalize_repeat_job(
+        self, job: Job, context: RuntimeContext | None = None
+    ) -> Result:
         """Collect repeat results; the shared worker publishes the parent outcome."""
         import json
+
         from caddforge.core.task_graph import aggregate_repeat_results
 
         children = [
-            Job.from_metadata_dict(json.loads((Path(path) / "metadata.json").read_text()))
+            Job.from_metadata_dict(
+                json.loads((Path(path) / "metadata.json").read_text())
+            )
             for path in job.metadata["child_run_directories"].values()
         ]
-        return aggregate_repeat_results(
+        result = aggregate_repeat_results(
             job,
             children,
             job.metadata["seeds"],
@@ -384,6 +429,30 @@ class PlainMDWorkflow(Workflow):
                 "total_steps": self._total_steps(),
             },
         )
+        sources = []
+        for child in children:
+            committed = load_result_for_job(child)
+            if (
+                committed
+                and committed.status == JobStatus.COMPLETED
+                and committed.paths.get("simulation_manifest")
+            ):
+                manifest = json.loads(
+                    Path(committed.paths["simulation_manifest"]).read_text()
+                )
+                sources.extend(manifest["sources"])
+        manifest_path = Path(job.run_directory) / "results/simulation-manifest.json"
+        atomic_write_json(
+            manifest_path,
+            {
+                "version": 1,
+                "job_id": job.id,
+                "sources": sources,
+                "replicas": len(children),
+            },
+        )
+        result.paths["simulation_manifest"] = manifest_path
+        return result
 
     def _aggregate_results(
         self,
@@ -408,18 +477,51 @@ class PlainMDWorkflow(Workflow):
         )
 
     def run(self, job: Job, context: RuntimeContext | None = None) -> Result:
+        """Share canonical persistence and reporting with backend execution."""
+        if job.run_directory is None:
+            job.run_directory = self._default_run_directory(job.id)
+        context = context or context_from_job(job)
+        if context.managed_execution:
+            return self._run(job, context)
+        result = execute_job(
+            job, self._run, context, registry_path=self.config.registry_path
+        )
+        # Direct callers have no outer worker to clean their owned work directory.
+        # This runs only after reporting and canonical result persistence succeed.
+        if (
+            getattr(self, "_publication_complete", False)
+            and self._work_root != Path(job.run_directory).resolve()
+        ):
+            shutil.rmtree(self._work_root, ignore_errors=True)
+        return result
+
+    @reported_workflow(__name__.rsplit(".", 1)[0])
+    def _run(self, job: Job, context: RuntimeContext | None = None) -> Result:
         run_dir = (job.run_directory or self._default_run_directory(job.id)).resolve()
         context = context or context_from_job(job)
         run_dir.mkdir(parents=True, exist_ok=True)
         results_dir = run_dir / "results"
         results_dir.mkdir(parents=True, exist_ok=True)
-        work_root = invoke_with_optional_context(self._resolve_work_root, run_dir, context=context)
+        work_root = invoke_with_optional_context(
+            self._resolve_work_root, run_dir, context=context
+        )
         work_root.mkdir(parents=True, exist_ok=True)
-        output_work_dir, output_dir = self._resolve_output_dirs(work_root, run_dir, results_dir)
+        output_work_dir, output_dir = self._resolve_output_dirs(
+            work_root, run_dir, results_dir
+        )
         output_work_dir.mkdir(parents=True, exist_ok=True)
         stdout_path = run_dir / "stdout.log"
         stderr_path = run_dir / "stderr.log"
 
+        reporter = current_reporter()
+        self._reporter = reporter
+        self._segments = []
+        self._artifact_queue = ArtifactSyncQueue()
+        self._artifact_queue.start()
+        self._persistent_output = output_dir
+        self._work_root = work_root
+        published = False
+        context.retain_scratch("Plain MD output publication is incomplete")
         started_at = datetime.now().astimezone()
         job.started_at = started_at
         update_status(
@@ -434,18 +536,103 @@ class PlainMDWorkflow(Workflow):
                 self._append_stdout_message(
                     stdout_path, f"[plain-md] Using scratch work root: {work_root}"
                 )
+            # Stage inputs using verified content copies, without filesystem metadata.
+            original_config = self.config
+            if work_root != run_dir:
+                inputs = work_root / "inputs"
+                inputs.mkdir(exist_ok=True)
+                updates = {}
+                for key in (
+                    "system_pdb_path",
+                    "molecule_sdf_paths",
+                    "checkpoint_path",
+                    "original_trajectory_path",
+                ):
+                    value = getattr(self.config, key)
+                    if value is None:
+                        continue
+                    copied = []
+                    for i, path in enumerate(
+                        value if isinstance(value, list) else [value]
+                    ):
+                        target = inputs / key / str(i) / path.name
+                        copy_verified(path, target)
+                        copied.append(target)
+                    updates[key] = copied if isinstance(value, list) else copied[0]
+                self.config = self.config.model_copy(update=updates)
             with self._temporary_cwd(work_root):
                 self._execute_plain_md(output_work_dir, stdout_path)
 
+            self.config = original_config
+            reporter.stage(
+                "publication", summary="Verifying closed simulation artifacts"
+            )
+            if not self._artifact_queue.finalize().complete:
+                raise OSError("Checkpoint publication incomplete; scratch retained")
+            manifest = {
+                "version": 1,
+                "job_id": job.id,
+                "replica_id": job.id,
+                "seed": self.config.seed,
+                "software": {"openmm": getattr(self, "_openmm_version", None)},
+                "trajectory_format": "xtc",
+                "coordinate_unit": "nm",
+                "time_unit": "ps",
+                "step_size_fs": self.config.step_size_fs,
+                "report_interval_steps": self.config.report_interval,
+                "segments": self._segments,
+                "sources": [
+                    {
+                        "id": job.id,
+                        "source_job_id": job.id,
+                        "topology_path": str(output_dir / "topology.json"),
+                        "trajectory_path": str(
+                            output_dir / self.config.trajectory_filename
+                        ),
+                        "trajectory_format": "xtc",
+                        "frame_time_segments": [
+                            {
+                                "first_frame": segment["frame_start"],
+                                "stop_frame": segment["frame_stop"],
+                                "first_time_ps": segment["first_time_ps"],
+                                "interval_ps": self.config.step_size_fs
+                                * self.config.report_interval
+                                / 1000,
+                            }
+                            for segment in self._segments
+                            if "first_time_ps" in segment
+                        ],
+                        "segment_start_frames": sorted(
+                            {
+                                segment["frame_start"]
+                                for segment in self._segments
+                                if "frame_start" in segment
+                            }
+                        ),
+                        "state_data_path": str(output_dir / "state-data.csv"),
+                    }
+                ],
+                "checkpoint_source": str(self.config.checkpoint_path)
+                if self.config.checkpoint_path
+                else None,
+                "preparation_mode": self.config.system_preparation_mode,
+            }
+            if not (output_work_dir / self.config.trajectory_filename).is_file():
+                manifest["sources"] = []
+            atomic_write_json(output_work_dir / "simulation-manifest.json", manifest)
             if output_work_dir != output_dir:
-                if output_dir.exists():
-                    shutil.rmtree(output_dir, ignore_errors=True)
                 self._copytree_with_metadata_fallback(output_work_dir, output_dir)
+            published = True
 
             summary = self._build_summary(job.id, output_dir)
-            results_json = results_dir / "results.json"
-            results_json.write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
+            results_json = results_dir / "simulation-summary.json"
+            results_json.write_text(
+                json.dumps(summary, indent=2, default=str), encoding="utf-8"
+            )
             paths = {
+                "simulation_manifest": output_dir / "simulation-manifest.json",
+                "topology": output_dir / "topology.json",
+                "state_data": output_dir / "state-data.csv",
                 "results_json": results_json,
                 "output_dir": output_dir,
                 "trajectory": output_dir / self.config.trajectory_filename,
@@ -470,12 +657,17 @@ class PlainMDWorkflow(Workflow):
                     "outputs": summary["outputs"],
                     "system_preparation_mode": self.config.system_preparation_mode,
                     "prepared_box_lengths_nm": self._prepared_box_lengths_nm,
+                    "prepared_box_margin": self.config.prepared_box_margin,
                     "barostat": self.config.barostat,
                 },
             )
         except Exception as exc:
             logger.exception("Plain MD workflow failed for job %s", job.id)
-            partial_output_copied = self._copy_partial_output(output_work_dir, output_dir)
+            self.config = locals().get("original_config", self.config)
+            partial_output_copied = self._copy_partial_output(
+                output_work_dir, output_dir
+            )
+            published = partial_output_copied
             error_payload = {
                 "job_id": job.id,
                 "tool_name": self.tool_name,
@@ -483,8 +675,10 @@ class PlainMDWorkflow(Workflow):
                 "error": str(exc),
                 "partial_output_copied": partial_output_copied,
             }
-            results_json = results_dir / "results.json"
-            results_json.write_text(json.dumps(error_payload, indent=2), encoding="utf-8")
+            results_json = results_dir / "simulation-summary.json"
+            results_json.write_text(
+                json.dumps(error_payload, indent=2), encoding="utf-8"
+            )
             failed_paths = {
                 "results_json": results_json,
                 "stdout_log": stdout_path,
@@ -501,19 +695,17 @@ class PlainMDWorkflow(Workflow):
                 extra={},
             )
         finally:
-            if work_root != run_dir and work_root.exists():
-                shutil.rmtree(work_root, ignore_errors=True)
+            queue_report = self._artifact_queue.finalize()
+            if not queue_report.complete:
+                published = False
+            if not published:
+                context.retain_scratch(
+                    "Unresolved Plain MD artifact publication; preserve recovery inputs"
+                )
 
-        result_obj.save(results_dir / "result_record.json")
-        job.status = result_obj.status
-        job.finished_at = datetime.now().astimezone()
-        job.save_metadata(run_dir / "metadata.json")
-        update_status(
-            job.id,
-            result_obj.status,
-            finished_at=job.finished_at,
-            registry_path=self.config.registry_path,
-        )
+        self._publication_complete = published
+        if published:
+            context.request_scratch_cleanup()
         return result_obj
 
     def _execute_plain_md(self, outdir: Path, stdout_path: Path) -> None:
@@ -523,6 +715,8 @@ class PlainMDWorkflow(Workflow):
             try:
                 self._setup_and_simulate(outdir=outdir, checkpoint=checkpoint)
                 return
+            except OutputMetadataError:
+                raise
             except Exception:
                 local_checkpoint = outdir / CHECKPOINT_NAME
                 if remaining_restarts <= 0 or not local_checkpoint.is_file():
@@ -535,12 +729,28 @@ class PlainMDWorkflow(Workflow):
                 checkpoint = local_checkpoint
 
     def _setup_and_simulate(self, outdir: Path, checkpoint: Path | None) -> None:
+        reporter = current_reporter()
+        if reporter:
+            reporter.stage(
+                "preparation", summary="Building the OpenMM system; duration unknown"
+            )
         openmm = self._import_openmm_runtime()
+        self._openmm_version = openmm.get("version")
         pdb, molecules = self._load_files(openmm)
         forcefield = self._build_force_field(openmm, molecules)
         modeller = self._prepare_system(openmm, pdb, forcefield)
         system = self._create_system(openmm, modeller, forcefield)
         simulation = self._setup_simulation(openmm, modeller, system, outdir)
+        from cadd_md.trajectory_metadata import topology_record
+
+        try:
+            atomic_write_json(
+                outdir / "topology.json", topology_record(simulation.topology)
+            )
+        except Exception as exc:
+            raise OutputMetadataError(
+                "Unable to record exact simulation topology"
+            ) from exc
         self._run_simulation(openmm, simulation, outdir, checkpoint=checkpoint)
 
     @staticmethod
@@ -553,24 +763,34 @@ class PlainMDWorkflow(Workflow):
                 MonteCarloMembraneBarostat,
                 Vec3,
             )
+            from openmm import version as openmm_version
             from openmm.app import (
+                PME,
                 CheckpointReporter,
                 ForceField,
                 HBonds,
                 Modeller,
                 PDBFile,
-                PME,
                 Simulation,
                 StateDataReporter,
                 XTCReporter,
             )
-            from openmm.unit import bar, femtoseconds, kelvin, molar, nanometer, picosecond, amu
+            from openmm.unit import (
+                amu,
+                bar,
+                femtoseconds,
+                kelvin,
+                molar,
+                nanometer,
+                picosecond,
+            )
             from openmmforcefields.generators import SMIRNOFFTemplateGenerator
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(
                 "plain-md requires OpenMM, OpenFF Toolkit, and openmmforcefields in the runtime environment."
             ) from exc
         return {
+            "version": openmm_version.version,
             "amu": amu,
             "bar": bar,
             "CheckpointReporter": CheckpointReporter,
@@ -614,7 +834,9 @@ class PlainMDWorkflow(Workflow):
             "amber/phosaa10.xml",
         ]
         forcefield = openmm["ForceField"](*forcefields)
-        is_amoeba = any("amoeba" in forcefield_name.lower() for forcefield_name in forcefields)
+        is_amoeba = any(
+            "amoeba" in forcefield_name.lower() for forcefield_name in forcefields
+        )
         if molecules and not is_amoeba:
             smirnoff = openmm["SMIRNOFFTemplateGenerator"](molecules=molecules)
             forcefield.registerTemplateGenerator(smirnoff.generator)
@@ -625,7 +847,9 @@ class PlainMDWorkflow(Workflow):
             return self._solvate_complex(openmm, pdb, forcefield)
         return self._use_prepared_system_with_snug_box(openmm, pdb)
 
-    def _solvate_complex(self, openmm: dict[str, Any], pdb: Any, forcefield: Any) -> Any:
+    def _solvate_complex(
+        self, openmm: dict[str, Any], pdb: Any, forcefield: Any
+    ) -> Any:
         self._prepared_box_lengths_nm = None
         modeller = openmm["Modeller"](pdb.topology, pdb.positions)
         modeller.addHydrogens(forcefield, pH=self.config.ph)
@@ -638,11 +862,15 @@ class PlainMDWorkflow(Workflow):
         )
         return modeller
 
-    def _use_prepared_system_with_snug_box(self, openmm: dict[str, Any], pdb: Any) -> Any:
+    def _use_prepared_system_with_snug_box(
+        self, openmm: dict[str, Any], pdb: Any
+    ) -> Any:
         modeller = openmm["Modeller"](pdb.topology, pdb.positions)
         positions_nm = self._positions_in_unit(modeller.positions, openmm["nanometer"])
         if not positions_nm:
-            raise RuntimeError("Prepared-system mode requires at least one atom position.")
+            raise RuntimeError(
+                "Prepared-system mode requires at least one atom position."
+            )
 
         mins = [min(float(pos[axis]) for pos in positions_nm) for axis in range(3)]
         maxs = [max(float(pos[axis]) for pos in positions_nm) for axis in range(3)]
@@ -674,7 +902,9 @@ class PlainMDWorkflow(Workflow):
             Vec3(0.0, 0.0, lengths[2]),
         )
         modeller.positions = self._attach_unit(shifted_positions, openmm["nanometer"])
-        modeller.topology.setPeriodicBoxVectors(self._attach_unit(box_vectors, openmm["nanometer"]))
+        modeller.topology.setPeriodicBoxVectors(
+            self._attach_unit(box_vectors, openmm["nanometer"])
+        )
         return modeller
 
     @staticmethod
@@ -693,7 +923,9 @@ class PlainMDWorkflow(Workflow):
             except TypeError:
                 return values
 
-    def _create_system(self, openmm: dict[str, Any], modeller: Any, forcefield: Any) -> Any:
+    def _create_system(
+        self, openmm: dict[str, Any], modeller: Any, forcefield: Any
+    ) -> Any:
         system = forcefield.createSystem(
             modeller.topology,
             nonbondedMethod=openmm["PME"],
@@ -709,7 +941,9 @@ class PlainMDWorkflow(Workflow):
             barostat_cls = openmm["MonteCarloMembraneBarostat"]
             barostat = barostat_cls(
                 self.config.pressure * openmm["bar"],
-                self.config.membrane_surface_tension * openmm["bar"] * openmm["nanometer"],
+                self.config.membrane_surface_tension
+                * openmm["bar"]
+                * openmm["nanometer"],
                 self.config.temperature * openmm["kelvin"],
                 self._membrane_xy_mode(openmm),
                 self._membrane_z_mode(openmm),
@@ -765,10 +999,16 @@ class PlainMDWorkflow(Workflow):
         *,
         checkpoint: Path | None,
     ) -> None:
+        outdir.mkdir(parents=True, exist_ok=True)
         total_steps = self._total_steps()
         steps_to_run = total_steps
         append_traj = False
+        reporter = current_reporter()
         if checkpoint is None:
+            if reporter:
+                reporter.stage(
+                    "minimization", summary="Energy minimization; duration unknown"
+                )
             simulation.minimizeEnergy()
             if self.config.seed is not None:
                 simulation.context.setVelocitiesToTemperature(
@@ -787,7 +1027,13 @@ class PlainMDWorkflow(Workflow):
                     handle,
                 )
         else:
-            simulation.loadCheckpoint(str(checkpoint))
+            try:
+                simulation.loadCheckpoint(str(checkpoint))
+            except Exception as exc:
+                raise RuntimeError(
+                    "Checkpoint is incompatible with the reconstructed OpenMM system/platform. "
+                    "Use the original preparation, force fields, seed and runtime, or start a fresh job."
+                ) from exc
             percentage_done = (simulation.currentStep / total_steps) * 100.0
             print(
                 f"[*] Resuming simulation from step {simulation.currentStep} "
@@ -796,36 +1042,137 @@ class PlainMDWorkflow(Workflow):
             steps_to_run = max(total_steps - int(simulation.currentStep), 0)
             append_traj = self._prepare_resume_trajectory(outdir)
 
-        simulation.reporters.append(
-            openmm["XTCReporter"](
-                str(outdir / self.config.trajectory_filename),
-                self.config.report_interval,
-                append=append_traj,
-            )
-        )
-        simulation.reporters.append(
-            openmm["StateDataReporter"](
-                sys.stdout,
-                self.config.report_interval,
-                step=True,
-                time=True,
-                speed=True,
-                potentialEnergy=True,
-                remainingTime=True,
-                temperature=True,
-                density=True,
-                volume=True,
-                totalSteps=total_steps,
-            )
-        )
-        simulation.reporters.append(
-            openmm["CheckpointReporter"](
-                str(outdir / CHECKPOINT_NAME), self.config.checkpoint_interval
-            )
+        xtc_reporter = openmm["XTCReporter"](
+            str(outdir / self.config.trajectory_filename),
+            self.config.report_interval,
+            append=append_traj,
         )
 
-        simulation.step(steps_to_run)
-        simulation.saveState(str(outdir / "final.xml"))
+        def trajectory_written(_sim, _state):
+            # Read the writer's completed record count, without another engine
+            # query or integration boundary. It includes any appended prefix.
+            count = int(xtc_reporter._xtc._modelCount)
+            segment.setdefault("frame_start", count - 1)
+            segment["frame_stop"] = count
+            if "first_time_ps" not in segment:
+                segment["first_time_ps"] = float(
+                    _state.getTime().value_in_unit(openmm["picosecond"])
+                )
+
+        simulation.reporters.append(ReporterObserver(xtc_reporter, trajectory_written))
+        try:
+            state_stream = (outdir / "state-data.csv").open("a", buffering=1)
+        except OSError as exc:
+            raise OutputMetadataError(
+                "Unable to retain native simulation state data"
+            ) from exc
+        state_output = Tee(sys.stdout, state_stream)
+        state_reporter = openmm["StateDataReporter"](
+            state_output,
+            self.config.report_interval,
+            step=True,
+            time=True,
+            speed=True,
+            potentialEnergy=True,
+            remainingTime=True,
+            temperature=True,
+            density=True,
+            volume=True,
+            totalSteps=total_steps,
+        )
+        initial = int(simulation.currentStep)
+        if reporter:
+            reporter.stage(
+                "production",
+                total_steps,
+                unit="steps",
+                initial=min(initial, total_steps),
+                summary="Production dynamics",
+                target_simulation_time_ns=self.config.simulation_time_ns,
+                simulated_time_ns=initial * self.config.step_size_fs / 1e6,
+            )
+        started = time.monotonic()
+        segment = {
+            "initial_step": initial,
+            "checkpoint": str(checkpoint) if checkpoint else None,
+        }
+        if hasattr(self, "_segments"):
+            self._segments.append(segment)
+
+        last_observed_step = initial
+
+        def observe(sim, _state):
+            nonlocal last_observed_step
+            current = min(int(sim.currentStep), total_steps)
+            if reporter and current > last_observed_step:
+                elapsed = max(time.monotonic() - started, 1e-9)
+                rate = (current - initial) / elapsed
+                reporter.advance(
+                    current,
+                    measured_elapsed_seconds=elapsed,
+                    measurement_timeout_seconds=max(
+                        2
+                        * min(
+                            self.config.report_interval, self.config.checkpoint_interval
+                        )
+                        / rate,
+                        2 * self.config.heartbeat_interval_seconds,
+                    ),
+                    simulated_time_ns=int(sim.currentStep)
+                    * self.config.step_size_fs
+                    / 1e6,
+                )
+                last_observed_step = current
+
+        def checkpoint_written(sim, state):
+            observe(sim, state)
+            queue = getattr(self, "_artifact_queue", None)
+            if queue and outdir != self._persistent_output:
+                queue.enqueue_snapshot(
+                    outdir / CHECKPOINT_NAME,
+                    self._persistent_output / CHECKPOINT_NAME,
+                    snapshot_directory=self._work_root / "checkpoint-snapshots",
+                    preserve_pending=True,
+                )
+
+        simulation.reporters.append(ReporterObserver(state_reporter, observe))
+        simulation.reporters.append(
+            ReporterObserver(
+                openmm["CheckpointReporter"](
+                    str(outdir / CHECKPOINT_NAME), self.config.checkpoint_interval
+                ),
+                checkpoint_written,
+            )
+        )
+        if reporter:
+            reporter.register_log(
+                self._persistent_output / "state-data.csv",
+                label="OpenMM state data",
+                source=outdir / "state-data.csv",
+            )
+        try:
+            # Keep the original single step call and every reporter schedule unchanged.
+            simulation.step(steps_to_run)
+            simulation.saveState(str(outdir / "final.xml"))
+            segment["final_step"] = int(simulation.currentStep)
+        finally:
+            try:
+                state_stream.close()
+            except OSError as exc:
+                raise OutputMetadataError("Unable to close native state data") from exc
+            # XTCReporter owns an open file. Explicitly close before final copy-back.
+            for native in simulation.reporters:
+                handle = getattr(native, "_out", None)
+                if (
+                    handle is not None
+                    and handle is not sys.stdout
+                    and hasattr(handle, "close")
+                ):
+                    handle.close()
+        if state_output.error:
+            raise OutputMetadataError(
+                f"Native state-data recording incomplete: {state_output.error}"
+            )
 
     def _prepare_resume_trajectory(self, outdir: Path) -> bool:
         trajectory_path = outdir / self.config.trajectory_filename
@@ -836,11 +1183,13 @@ class PlainMDWorkflow(Workflow):
 
         trajectory_path.parent.mkdir(parents=True, exist_ok=True)
         if self.config.original_trajectory_path.resolve() != trajectory_path.resolve():
-            shutil.copyfile(self.config.original_trajectory_path, trajectory_path)
+            copy_verified(self.config.original_trajectory_path, trajectory_path)
         return True
 
     def _total_steps(self) -> int:
-        return int((self.config.simulation_time_ns * 1_000_000) / self.config.step_size_fs)
+        return int(
+            (self.config.simulation_time_ns * 1_000_000) / self.config.step_size_fs
+        )
 
     def _prepared_structure_path(self, output_dir: Path) -> Path:
         return output_dir / f"{self.config.system_pdb_path.stem}_prepared.pdb"
@@ -850,14 +1199,18 @@ class PlainMDWorkflow(Workflow):
 
     def _build_summary(self, job_id: str, output_dir: Path) -> dict[str, Any]:
         outputs = sorted(
-            str(path.relative_to(output_dir)) for path in output_dir.rglob("*") if path.is_file()
+            str(path.relative_to(output_dir))
+            for path in output_dir.rglob("*")
+            if path.is_file()
         )
         return {
             "job_id": job_id,
             "tool_name": self.tool_name,
             "status": JobStatus.COMPLETED.value,
             "system_pdb_path": str(self.config.system_pdb_path),
-            "molecule_sdf_paths": [str(path) for path in self.config.molecule_sdf_paths],
+            "molecule_sdf_paths": [
+                str(path) for path in self.config.molecule_sdf_paths
+            ],
             "small_molecule_count": len(self.config.molecule_sdf_paths),
             "system_preparation_mode": self.config.system_preparation_mode,
             "prepared_box_margin": self.config.prepared_box_margin,
@@ -895,7 +1248,9 @@ class PlainMDWorkflow(Workflow):
             return output_dir, output_dir
         return work_root / self.config.output_dir_name, output_dir
 
-    def _resolve_work_root(self, run_dir: Path, context: RuntimeContext | None = None) -> Path:
+    def _resolve_work_root(
+        self, run_dir: Path, context: RuntimeContext | None = None
+    ) -> Path:
         context = context or context_from_job(
             Job(id="plain-md-runtime", tool_name=self.tool_name, run_directory=run_dir)
         )
@@ -913,63 +1268,28 @@ class PlainMDWorkflow(Workflow):
         finally:
             os.chdir(previous)
 
-    def _copytree_with_metadata_fallback(self, source_dir: Path, target_dir: Path) -> None:
-        try:
-            shutil.copytree(source_dir, target_dir)
-            return
-        except shutil.Error as exc:
-            if not self._is_permission_copy_error(exc):
-                raise
-            logger.warning(
-                "Metadata-preserving copy failed for %s -> %s; retrying without metadata copy.",
-                source_dir,
-                target_dir,
-            )
-        except OSError as exc:
-            if exc.errno != errno.EPERM:
-                raise
-            logger.warning(
-                "Metadata-preserving copy failed for %s -> %s (EPERM); retrying without metadata copy.",
-                source_dir,
-                target_dir,
-            )
-
-        if target_dir.exists():
-            shutil.rmtree(target_dir, ignore_errors=True)
-        self._copytree_without_metadata(source_dir, target_dir)
+    def _copytree_with_metadata_fallback(
+        self, source_dir: Path, target_dir: Path
+    ) -> None:
+        report = publish_closed_tree(source_dir, target_dir)
+        if not report.complete:
+            raise OSError("Verified simulation output publication is incomplete")
 
     def _copy_partial_output(self, source_dir: Path, target_dir: Path) -> bool:
         if not source_dir.exists() or not any(source_dir.rglob("*")):
             return False
-        if target_dir.exists():
-            shutil.rmtree(target_dir, ignore_errors=True)
+        if source_dir.resolve() == target_dir.resolve():
+            return True
         try:
             self._copytree_with_metadata_fallback(source_dir, target_dir)
         except Exception:
             logger.exception(
-                "Failed to copy partial Plain MD output from %s to %s", source_dir, target_dir
+                "Failed to copy partial Plain MD output from %s to %s",
+                source_dir,
+                target_dir,
             )
             return False
         return True
-
-    @staticmethod
-    def _is_permission_copy_error(exc: shutil.Error) -> bool:
-        for err in exc.args[0]:
-            if len(err) >= 3 and "Operation not permitted" in str(err[2]):
-                return True
-        return False
-
-    @staticmethod
-    def _copytree_without_metadata(source_dir: Path, target_dir: Path) -> None:
-        target_dir.mkdir(parents=True, exist_ok=False)
-        for path in source_dir.rglob("*"):
-            rel = path.relative_to(source_dir)
-            target = target_dir / rel
-            if path.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, target)
 
     @staticmethod
     def _append_stdout_message(stdout_path: Path, message: str) -> None:
