@@ -53,6 +53,7 @@ def toy_prepared(directory):
 
 
 def short_config(**kwargs):
+    kwargs.setdefault("coordinate_storage", "full_precision")
     return GaMDConfig(
         protein_pdb_path="software-test.pdb",
         production_ns=0.00004,

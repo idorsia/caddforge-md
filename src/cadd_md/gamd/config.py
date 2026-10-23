@@ -167,8 +167,12 @@ class GaMDConfig(BaseConfig):
     sigma0_dihedral_kcal_mol: Positive = 6.0
     averaging_window_ps: Positive = 100.0
     report_interval_ps: Positive = 5.0
+    coordinate_storage: Literal["trajectory", "full_precision"] = Field(
+        default="trajectory",
+        description="Completed replicas use a verified trajectory archive; full_precision retains float64 NPY chunks. Incomplete runs always retain NPY chunks.",
+    )
     trajectory_format: Literal["xtc", "dcd"] = Field(
-        default="xtc", description="Exchange trajectory format for replica and combined exports."
+        default="xtc", description="Coordinate archive and exchange trajectory format; pinned on resume for trajectory-backed jobs."
     )
     checkpoint_interval_ps: Positive = Field(
         default=100.0,

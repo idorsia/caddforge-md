@@ -46,8 +46,8 @@ logger = logging.getLogger(__name__)
 
 
 def _fingerprint_config(config: GaMDConfig) -> str:
-    # Exchange format affects exports only. Excluding this newly added option
-    # also preserves scientific fingerprints from existing DCD-only runs.
+    # Storage does not change integration. Pin it separately while preserving
+    # historical scientific fingerprints for legacy resume compatibility.
     payload = config.model_dump(
         mode="json",
         exclude={
@@ -58,6 +58,7 @@ def _fingerprint_config(config: GaMDConfig) -> str:
             "input_retry_attempts",
             "input_retry_delay_seconds",
             "trajectory_format",
+            "coordinate_storage",
         },
     )
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
@@ -100,6 +101,15 @@ class GaMDWorkflow(Workflow):
                 raise ValueError(
                     "Resume configuration differs from the persisted scientific protocol"
                 )
+            policy = job.metadata.get("coordinate_storage")
+            if policy is None:
+                # Old jobs retain their historical policy, even with new defaults.
+                self.config.coordinate_storage = "full_precision"
+            elif policy != self.config.coordinate_storage:
+                raise ValueError("Resume coordinate storage differs from the pinned job policy")
+            if (policy == "trajectory" and job.metadata.get("storage_trajectory_format")
+                    != self.config.trajectory_format):
+                raise ValueError("Resume trajectory format differs from the pinned archive policy")
             self.master_seed = int(job.metadata["master_seed"])
             for path, digest in job.metadata.get("input_sha256", {}).items():
                 if (
@@ -157,6 +167,8 @@ class GaMDWorkflow(Workflow):
                 "master_seed": self.master_seed,
                 "seed": stream_seed(self.master_seed, f"replica/{self.replica_index}/gamd"),
                 "config_fingerprint": _fingerprint_config(self.config),
+                "coordinate_storage": self.config.coordinate_storage,
+                "storage_trajectory_format": self.config.trajectory_format,
                 "job_name": self.config.job_name,
             },
         )
@@ -346,6 +358,10 @@ class GaMDWorkflow(Workflow):
         sync = runtime.sync_report()
         result.extra["synchronization"] = sync
         result.extra["checkpoint_retention"] = sync["checkpoint_retention"]
+        result.extra["coordinate_retirement"] = sync["coordinate_retirement"]
+        coordinate_warnings = [r for r in sync["coordinate_retirement"] if r.get("state") != "complete"]
+        if coordinate_warnings:
+            result.metrics["coordinate_cleanup_warnings"] = len(coordinate_warnings)
         if not sync["checkpoint_retention"]["complete"]:
             result.metrics["checkpoint_cleanup_warnings"] = len(
                 sync["checkpoint_retention"]["pending"]
@@ -611,12 +627,21 @@ class GaMDWorkflow(Workflow):
         status = JobStatus.FAILED if failures else JobStatus.COMPLETED
         pilot = runtime.retry_read(lambda: read_task_result(self.pilot_job))
         cleanup_warnings = []
+        coordinate_warnings = []
         for child in [self.pilot_job, *self.replica_jobs]:
             child_result = runtime.retry_read(lambda task=child: read_task_result(task))
             if child_result is not None:
+                coordinate_warnings.extend(
+                    {"job_id": child.id, **report}
+                    for report in child_result.extra.get("coordinate_retirement", [])
+                    if report.get("state") != "complete"
+                )
                 retention = child_result.extra.get("checkpoint_retention", {})
                 if retention.get("complete") is False:
                     cleanup_warnings.append({"job_id": child.id, **retention})
+        if coordinate_warnings:
+            extra["child_coordinate_retirement_warnings"] = coordinate_warnings
+            metrics["coordinate_cleanup_warnings"] = len(coordinate_warnings)
         if cleanup_warnings:
             extra["child_checkpoint_retention_warnings"] = cleanup_warnings
             metrics["checkpoint_cleanup_warnings"] = len(cleanup_warnings)

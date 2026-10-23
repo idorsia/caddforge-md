@@ -81,8 +81,11 @@ def test_trajectory_format_is_validated_and_preserves_legacy_resume_fingerprints
     assert _fingerprint_config(config) == _fingerprint_config(
         config.model_copy(update={"trajectory_format": "dcd"})
     )
+    assert _fingerprint_config(config) == _fingerprint_config(
+        config.model_copy(update={"coordinate_storage": "full_precision"})
+    )
     legacy = config.model_dump(mode="json", exclude={
-        *BaseConfig.model_fields, "resume", "trajectory_format",
+        *BaseConfig.model_fields, "resume", "trajectory_format", "coordinate_storage",
         "log_sync_interval_seconds", "result_sync_interval_seconds",
         "input_retry_attempts", "input_retry_delay_seconds",
     })

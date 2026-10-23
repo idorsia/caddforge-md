@@ -69,6 +69,7 @@ class RuntimeFiles:
         self._public_aliases: dict[Path, Path] = {}
         self._stack = ExitStack()
         self._report: ArtifactSyncReport | None = None
+        self.coordinate_retirement: list[dict[str, Any]] = []
         self.guard = context.scratch_dir / ".caddforge-retain"
         self.text_sync: LogSync
         self.progress_sync: LogSync
@@ -116,6 +117,29 @@ class RuntimeFiles:
     def __exit__(self, *args: object) -> None:
         try:
             self._report = self.queue.finalize()
+            # Producers have finished their final scan. Replacement files and
+            # both authorities must be verified on the share before retirement.
+            if self._report.complete:
+                from caddforge.core.artifact_retirement import retirement_roots, retire_artifacts
+
+                self.coordinate_retirement = []
+                try:
+                    roots = retirement_roots(self.context.run_dir)
+                except OSError as error:
+                    roots = []
+                    self.coordinate_retirement.append({"state": "pending", "errors": [str(error)]})
+                    logging.getLogger(__name__).warning("Optional coordinate cleanup discovery deferred: %s", error)
+                for root in roots:
+                    try:
+                        report = retire_artifacts(root)
+                        self.coordinate_retirement.append(report)
+                        if report.get("errors"):
+                            logging.getLogger(__name__).warning("Optional coordinate cleanup deferred: %s", report["errors"])
+                        if self.remote and report.get("authorized"):
+                            retire_artifacts(self.work / root.relative_to(self.output))
+                    except (OSError, ValueError, RuntimeError) as error:
+                        self.coordinate_retirement.append({"state": "pending", "errors": [str(error)]})
+                        logging.getLogger(__name__).warning("Optional coordinate cleanup deferred: %s", error)
         finally:
             self._stack.close()
 
@@ -166,7 +190,7 @@ class RuntimeFiles:
         return config
 
     def stage_analysis(self, source: Path) -> Path:
-        """Stage only the lossless frames/bias/topology needed by reanalysis."""
+        """Stage the declared coordinate source, exact bias and topology for reanalysis."""
         if not self.remote:
             return source
         source = Path(source)
@@ -193,6 +217,8 @@ class RuntimeFiles:
                 Path(paths.get("replicas_manifest") or paths["simulation_record"])
             )
         filenames = {payload["topology"]}
+        if payload.get("schema_version") == 2:
+            filenames.update((payload["trajectory"], payload["bias"]))
         for chunk in payload["chunks"]:
             if "positions" in chunk:
                 filenames.update((chunk["positions"], chunk["bias"]))
@@ -267,6 +293,7 @@ class RuntimeFiles:
             "committed.json": 2,
             "pilot_progress.json": 2,
             "simulation.json": 3,
+            "artifact_retirement.json": 4,
         }
         files.sort(key=lambda p: priority.get(p.name, 0))
         preparation = self.work / "preparation/preparation_summary.json"
@@ -403,6 +430,7 @@ class RuntimeFiles:
             "logs_complete": self.text_sync.report.complete,
             "progress_complete": self.progress_sync.report.complete,
             "checkpoint_retention": self.retention_report(),
+            "coordinate_retirement": self.coordinate_retirement,
         }
 
     def release(self) -> None:

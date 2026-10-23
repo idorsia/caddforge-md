@@ -30,6 +30,7 @@
     "tests/test_gamd_trajectory.py",
     "tests/test_gamd_runtime.py",
     "tests/test_plain_md_reporting.py",
-    "tests/test_trajectory_analysis.py"
+    "tests/test_trajectory_analysis.py",
+    "tests/test_gamd_archive.py"
   ]
 }

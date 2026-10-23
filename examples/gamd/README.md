@@ -148,20 +148,39 @@ The parent canonical `results/result_record.json` points to
 `results/gamd/replicas_manifest.csv` and analysis artifacts. Each pilot/replica
 has its own registered child job, logs and preparation evidence. Replica
 `results/gamd/simulation/` contains `trajectory.xtc`, `topology.pdb`, `bias.csv`,
-`boost_parameters.json`, `production_system.xml`, `simulation.json`, lossless
-position chunks, checkpoints and atomic commit journals. The journal is the
-authority for joining production frames and bias rows by replica and step;
-the trajectory is an exchange artifact. NPY chunks retain full-precision
-coordinates independently of the exchange format. Chunk files are hashed and
-closed before their commit is published. Disk use includes both exchange
-trajectories and full-precision chunks/checkpoints; size scratch and persistent
-storage accordingly. Analysis reads one coordinate chunk at a time.
+`boost_parameters.json`, `production_system.xml`, `simulation.json`, native
+checkpoints and atomic commit journals.
+
+`coordinate_storage: trajectory` is the default for **new jobs**. During production
+and after a scientific failure, committed NPY chunks remain the full-precision recovery
+source. After a replica completes production, the worker verifies every archived frame
+against those chunks: atom inventory/order, frame count, step/time, box, bounded
+format rounding, and exact bias rows. Version-2 `simulation.json` and `committed.json`
+declare the authoritative trajectory, checksums, precision and frame/bias offsets.
+Only after the archive and manifests are verified on persistent storage are superseded
+NPY files retired in scratch and on the share. Cleanup retries separately and cannot
+invalidate stored science. `artifact_retirement.json` records pending cleanup. Exports
+exclude authorized superseded NPY files even if physical deletion is delayed.
+
+Analysis and combined-trajectory export stream through the same bounded reader.
+XTC uses 0.001 nm coordinate precision; DCD stores float32 Angstrom coordinates.
+Coordinate rounding may slightly change CVs, bins and derived profiles; original bias
+energies and reweighting inputs remain exact. Set `coordinate_storage: full_precision`
+to retain float64 NPY analysis coordinates. Legacy jobs without a pinned storage policy
+retain full precision on resume; changing a new job's pinned policy/format on resume
+is rejected. There is no migration of existing completed runs. Completed archived
+replicas can recover interrupted framework finalization without NPY files or reintegration.
+
+Peak storage during production still includes NPY chunks and the trajectory assembled
+at completion. Once verified publication finishes, the entire redundant NPY allocation
+is removed: an 11 GB NPY collection releases approximately 11 GB. Per-replica and combined
+trajectories, native checkpoints and small exact bias CSVs remain.
 
 Only the **three most recent native checkpoints per pilot or replica** are
 retained, ordered by simulation advancement. Replica checkpoints follow
 `checkpoint_interval_ps` (and phase boundaries); pilot checkpoints are written
-every 0.5 ns. Trajectory, full-precision coordinate and bias chunks are retained
-in full. The commit journal records the retained checkpoints and drops expired
+every 0.5 ns. Trajectories and exact bias chunks are retained in full. NPY
+retention follows the coordinate storage policy above. The commit journal records the retained checkpoints and drops expired
 checkpoint hashes without dropping scientific data hashes. On Slurm, cleanup
 in scratch and persistent storage follows verified publication of the replacement
 journal and its dependencies. During a storage outage, additional checkpoints
@@ -181,7 +200,14 @@ named export directory contains combined `gamd/` results and separate `pilot/`,
 includes diagnostics from failed children; `export_index.json` identifies each
 component. Canonical records keep their original provenance paths. Copies are verified
 without preserving filesystem metadata. Interrupted exports retry into the same
-reserved directory; the run's `results_export.json` records whether copying completed.
+reserved directory; the run's `results_export.json` records per-file progress,
+pending components, errors and the next retry. Transient failures get five immediate
+passes (1, 2, 4, 8 second delays), then the running GUI's shared maintenance worker
+retries in the background (30 seconds to five minutes). Permission/ownership/quota
+errors need attention. `caddforge export JOB_ID --status` only reads state;
+`caddforge export JOB_ID` retries the same destination. The GUI's common Result export
+panel offers status and retry without rerunning science. Older partial exports are
+adopted automatically. Unknown child state keeps family export incomplete.
 Refreshing an export removes only obsolete, unmodified files recorded in its inventory,
 so expired checkpoints do not accumulate there. User files and old standalone export
 directories are preserved. Explicit manual child export remains available.
@@ -199,8 +225,8 @@ exports; analysis-only jobs use it for the new combined export. XTC has standard
 0.001 nm coordinate precision and explicit
 frame times and steps. Replica times match `bias.csv`; the combined trajectory
 uses a continuous indexing clock starting at one reporting interval, with original
-replica step ranges preserved in the manifest. Reweighting uses the retained
-full-precision chunks. For downstream time-based selection, prefer XTC: current
+replica step ranges preserved in the manifest. CV analysis uses the declared
+coordinate archive or full-precision chunks, while bias weights remain exact. For downstream time-based selection, prefer XTC: current
 MDTraj-based tools do not recover DCD times, and `center-and-align` DCD output
 defaults to 1 ps spacing. Frame-index selections remain independent of that clock.
 

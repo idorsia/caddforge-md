@@ -884,8 +884,12 @@ and calibrate their boosts. AM1-BCC charge fitting is not repeated per replica.
 progress and phase-local ETAs. The parent result includes topology files, the
 complete concatenated production trajectory and replica-boundary metadata.
 `trajectory_format: xtc` is the default for replica and combined exports;
-set `trajectory_format: dcd` to select DCD instead. Full-precision chunks remain
-the source for reweighting, independent of the exchange format.
+set `trajectory_format: dcd` to select DCD instead. New jobs default to
+`coordinate_storage: trajectory`: completed replicas use a verified archive for
+coordinate analysis and retire redundant NPY chunks after persistent publication.
+Original bias observations remain exact; format rounding may change derived CVs.
+Use `coordinate_storage: full_precision` to keep float64 NPY coordinates. Partial
+and legacy resumed runs retain their original NPY recovery data.
 Analysis exports raw CV time traces even when reweighted profiles lack support.
 Periodic-image validation makes bonded protein molecules whole and places separate
 components into one nearest-contact periodic assembly on a temporary float64 view.
@@ -895,12 +899,15 @@ with another assembly copy still fail, reporting zero-based atom indices, distan
 image translation, step, time and box lengths. Periodically winding bonded cycles are
 rejected because they cannot form a whole finite assembly.
 GaMD retains the latest three native checkpoints per pilot/replica after safe
-publication, while keeping all trajectory/bias chunks. Commit journals make progress
+publication. Exact bias CSVs remain; NPY retention follows the storage policy. Commit journals make progress
 during continuous checkpointing; cleanup retries during idle periods and finalization.
 Cleanup-only errors produce explicit warnings without invalidating stored science.
 `export_results: true` creates one parent-owned export at parent completion, containing
 combined results and `pilot/` / `replica_N/` results and logs. Verified retries reuse
-that directory. Continue a crashed run
+that directory, continue independent files after a copy failure, and expose optional
+publication state separately from scientific success. The GUI retries transient
+failures in the background; use `caddforge export JOB_ID --status` to inspect state
+and `caddforge export JOB_ID` to retry manually. Continue a crashed run
 with its original parent `run_directory` and `resume: true`; the
 [resume walkthrough](examples/gamd/README.md#outputs-restart-and-provenance)
 explains the CLI steps, compatibility checks and storage-outage behavior.

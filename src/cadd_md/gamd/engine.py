@@ -420,8 +420,31 @@ def run_replica(
     manifest_path = out / "committed.json"
     if config.resume and manifest_path.exists():
         manifest = json.loads(manifest_path.read_text())
+        policy = manifest.get("coordinate_storage")
+        if policy is None:
+            config = config.model_copy(update={"coordinate_storage": "full_precision"})
+        elif policy != config.coordinate_storage:
+            raise ValueError("Resume coordinate storage differs from the committed policy")
+        if policy == "trajectory" and manifest.get("storage_trajectory_format", manifest.get("trajectory_format")) != config.trajectory_format:
+            raise ValueError("Resume trajectory format differs from the committed archive policy")
         if manifest.get("integrator_sha256") != identity:
             raise ValueError("Resume integrator differs from the committed execution")
+        if manifest.get("schema_version") == 2:
+            from .archive import archive_chunks, ensure_retirement_intent
+
+            if not manifest.get("production_complete") or config.coordinate_storage != "trajectory":
+                raise ValueError("Invalid completed archive or changed resume storage policy")
+            for _ in archive_chunks(out, manifest, prepared.topology.getNumAtoms()):
+                pass
+            for chunk in manifest["chunks"]:
+                for name, digest in chunk["sha256"].items():
+                    if hashlib.sha256((out / name).read_bytes()).hexdigest() != digest:
+                        raise ValueError("Committed checkpoint/bias checksum mismatch")
+            if json.loads((out / "simulation.json").read_text()) != manifest:
+                raise ValueError("Completed archive authorities disagree")
+            ensure_retirement_intent(out, manifest)
+            logger.info("%s: verified completed trajectory archive; no integration required", label)
+            return manifest
         for chunk in manifest["chunks"]:
             for name, digest in chunk["sha256"].items():
                 if hashlib.sha256((out / name).read_bytes()).hexdigest() != digest:
@@ -465,6 +488,8 @@ def run_replica(
         )
         manifest = {
             "schema_version": 1,
+            "coordinate_storage": config.coordinate_storage,
+            "storage_trajectory_format": config.trajectory_format,
             "chunks": [],
             "step": 0,
             "calibration_windows": [],
@@ -629,6 +654,15 @@ def run_replica(
     )
     atomic_json(out / "simulation.json", manifest)
     (out / "production_system.xml").write_text(mm.XmlSerializer.serialize(prepared.system))
+    if config.coordinate_storage == "trajectory":
+        from .archive import compact_record
+        from caddforge.core.artifact_retirement import retire_artifacts
+
+        manifest = compact_record(out, manifest, prepared.topology)
+        if publish is None:
+            report = retire_artifacts(out)
+            if report.get("errors"):
+                logger.warning("Optional coordinate cleanup deferred: %s", report["errors"])
     return manifest
 
 

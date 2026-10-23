@@ -1,4 +1,4 @@
-"""Verified production chunks and streaming exports with replica boundaries."""
+"""Verified production coordinate sources and exports with replica boundaries."""
 
 from __future__ import annotations
 
@@ -95,6 +95,13 @@ def production_chunks(
     directory: Path, simulation: dict[str, Any], atom_count: int
 ) -> Iterator[tuple[dict[str, Any], np.ndarray, list[dict[str, str]]]]:
     """Read only committed production samples with bounded coordinate memory."""
+    if simulation.get("schema_version", 1) == 2:
+        from .archive import archive_chunks
+
+        yield from archive_chunks(directory, simulation, atom_count)
+        return
+    if simulation.get("schema_version", 1) != 1:
+        raise ValueError("Unsupported GaMD coordinate manifest version")
     for chunk in simulation["chunks"]:
         if "positions" not in chunk:
             continue
