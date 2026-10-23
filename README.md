@@ -887,6 +887,13 @@ complete concatenated production trajectory and replica-boundary metadata.
 set `trajectory_format: dcd` to select DCD instead. Full-precision chunks remain
 the source for reweighting, independent of the exchange format.
 Analysis exports raw CV time traces even when reweighted profiles lack support.
+Periodic-image validation makes bonded protein molecules whole and places separate
+components into one nearest-contact periodic assembly on a temporary float64 view.
+Molecular wrapping therefore does not create false image contacts; the actual engine
+coordinates, velocities, box and integration schedule are unchanged. Genuine contacts
+with another assembly copy still fail, reporting zero-based atom indices, distance,
+image translation, step, time and box lengths. Periodically winding bonded cycles are
+rejected because they cannot form a whole finite assembly.
 GaMD retains the latest three native checkpoints per pilot/replica after safe
 publication, while keeping all trajectory/bias chunks. Commit journals make progress
 during continuous checkpointing; cleanup retries during idle periods and finalization.

@@ -25,6 +25,7 @@
     "tests/test_gamd_checkpoints.py",
     "tests/test_gamd_science.py",
     "tests/test_gamd_analysis.py",
+    "tests/test_gamd_image_check.py",
     "tests/test_gamd_execution.py",
     "tests/test_gamd_trajectory.py",
     "tests/test_gamd_runtime.py",

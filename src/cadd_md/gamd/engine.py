@@ -75,7 +75,7 @@ def clone_system(prepared: PreparedSystem) -> Any:
 
 
 def check_state(simulation: Any, cutoff: float, solute_indices: list[int]) -> Any:
-    """Check finite state, valid box, and solute interactions with periodic images."""
+    """Check a temporary whole assembly without modifying the engine State."""
     from openmm import unit
 
     state = simulation.context.getState(getPositions=True, getEnergy=True)
@@ -87,24 +87,31 @@ def check_state(simulation: Any, cutoff: float, solute_indices: list[int]) -> An
     if not np.allclose(box, np.diag(np.diag(box)), atol=1e-9) or min(np.diag(box)) <= 2 * cutoff:
         raise ValueError("Require an orthogonal periodic box wider than twice the cutoff")
     if solute_indices:
-        protein = xyz[solute_indices]
-        lengths = np.diag(box)
-        if np.any(lengths - np.ptp(protein, axis=0) <= cutoff):
-            from itertools import product
+        from cadd_md.periodic_geometry import PeriodicAssembly
 
-            from scipy.spatial import cKDTree
-
-            tree = cKDTree(protein)
-            for offset in product((-1, 0, 1), repeat=3):
-                if offset == (0, 0, 0):
-                    continue
-                distances, _ = tree.query(
-                    protein + lengths * np.asarray(offset), distance_upper_bound=cutoff
-                )
-                if np.any(distances < cutoff):
-                    raise ValueError(
-                        "Protein approaches its periodic image within the short-range cutoff"
-                    )
+        # Connectivity is static for one Simulation. Cache only that geometry;
+        # every check uses the actual positions and box of the current State.
+        topology = simulation.topology
+        key = (id(topology), tuple(solute_indices))
+        cached = getattr(simulation, "_caddforge_periodic_assembly", None)
+        if cached is None or cached[0] != key:
+            assembly = PeriodicAssembly(
+                len(xyz), solute_indices,
+                ((a.index, b.index) for a, b in topology.bonds()),
+            )
+            simulation._caddforge_periodic_assembly = (key, assembly)
+        else:
+            assembly = cached[1]
+        contact = assembly.image_contact(xyz, np.diag(box), cutoff)
+        if contact is not None:
+            raise ValueError(
+                "Protein approaches its periodic image within the short-range cutoff: "
+                f"atoms {contact.atom_index} and {contact.other_atom_index} (zero-based), "
+                f"distance {contact.distance_nm:.8g} nm < cutoff {cutoff:.8g} nm, "
+                f"image {contact.image}, step {simulation.currentStep}, "
+                f"time {state.getTime().value_in_unit(unit.picosecond):.8g} ps, "
+                f"box {np.diag(box).tolist()} nm"
+            )
     return state
 
 
