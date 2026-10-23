@@ -32,6 +32,7 @@ class TrajectorySource(BaseModel):
     trajectory_path: Path
     trajectory_format: Literal["xtc", "dcd", "trr"] = "xtc"
     state_data_path: Path | None = None
+    sampling_semantics: Literal["biased", "unbiased", "unknown"] = "unknown"
     source_job_id: str | None = None
     frame_time_segments: list[FrameTimeSegment] = Field(
         default_factory=list,

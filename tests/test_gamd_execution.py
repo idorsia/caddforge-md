@@ -384,51 +384,11 @@ def test_terminal_reducer_preserves_failed_ensemble_without_analysis(tmp_path):
     assert "analysis" not in result.paths
 
 
-@pytest.mark.parametrize("fail_replica", [False, True])
-@pytest.mark.parametrize("allocated", [False, True])
-@pytest.mark.parametrize("trajectory_format", ["xtc", "dcd"])
-def test_submission_runs_registered_independent_replicas_and_reducer(
-    tmp_path, monkeypatch, fail_replica, allocated, trajectory_format
-):
+def install_toy_preparation_and_pilot(tmp_path, monkeypatch, allocated=False):
+    """Share deterministic model/charge preparation across lifecycle regressions."""
     from cadd_md.gamd.preparation import atomic_json
     from cadd_md.gamd import engine, preparation
-    from caddforge.core.execution import load_result_for_job
 
-    monkeypatch.chdir(tmp_path)
-
-    if allocated:
-        from caddforge.core.runtime_context import allocated_runtime_context
-
-        monkeypatch.setenv("SLURM_JOB_ID", "123")
-        monkeypatch.setenv("SLURM_TMPDIR", str(tmp_path / "node-scratch"))
-        monkeypatch.setattr(
-            "caddforge.core.backends.local.local_runtime_context", allocated_runtime_context
-        )
-
-    protein = tmp_path / "placeholder.pdb"
-    protein.write_text("software fixture")
-    config = short_config().model_copy(
-        update={
-            "protein_pdb_path": protein,
-            "repeats": 3,
-            "seed": 42,
-            "trajectory_format": trajectory_format,
-            "run_directory": tmp_path / "parent",
-            "registry_path": tmp_path / "registry.sqlite",
-            "export_results": True,
-            "job_name": "ensemble",
-        }
-    )
-    if allocated:
-        config.analysis = AnalysisConfig(
-            cvs=[
-                CV(name="r", kind="distance", selections=["index 0", "index 3"]),
-                CV(name="fit", kind="rmsd", selections=["all"], align_selection="index 0 1 2"),
-            ],
-            profiles=[Profile(name="distance", cvs=["r"], edges=[[0, 0.2, 0.4, 0.6]])],
-            min_bin_frames=2,
-            bootstrap_samples=20,
-        )
     preparation_calls = []
 
     def prepare(cfg, out, seed):
@@ -471,6 +431,55 @@ def test_submission_runs_registered_independent_replicas_and_reducer(
         return record
 
     monkeypatch.setattr(engine, "run_pilot", pilot)
+    return preparation_calls
+
+
+@pytest.mark.parametrize("fail_replica", [False, True])
+@pytest.mark.parametrize("allocated", [False, True])
+@pytest.mark.parametrize("trajectory_format", ["xtc", "dcd"])
+def test_submission_runs_registered_independent_replicas_and_reducer(
+    tmp_path, monkeypatch, fail_replica, allocated, trajectory_format
+):
+    from cadd_md.gamd.preparation import atomic_json
+    from cadd_md.gamd import engine
+    from caddforge.core.execution import load_result_for_job
+
+    monkeypatch.chdir(tmp_path)
+
+    if allocated:
+        from caddforge.core.runtime_context import allocated_runtime_context
+
+        monkeypatch.setenv("SLURM_JOB_ID", "123")
+        monkeypatch.setenv("SLURM_TMPDIR", str(tmp_path / "node-scratch"))
+        monkeypatch.setattr(
+            "caddforge.core.backends.local.local_runtime_context", allocated_runtime_context
+        )
+
+    protein = tmp_path / "placeholder.pdb"
+    protein.write_text("software fixture")
+    config = short_config().model_copy(
+        update={
+            "protein_pdb_path": protein,
+            "repeats": 3,
+            "seed": 42,
+            "trajectory_format": trajectory_format,
+            "run_directory": tmp_path / "parent",
+            "registry_path": tmp_path / "registry.sqlite",
+            "export_results": True,
+            "job_name": "ensemble",
+        }
+    )
+    if allocated:
+        config.analysis = AnalysisConfig(
+            cvs=[
+                CV(name="r", kind="distance", selections=["index 0", "index 3"]),
+                CV(name="fit", kind="rmsd", selections=["all"], align_selection="index 0 1 2"),
+            ],
+            profiles=[Profile(name="distance", cvs=["r"], edges=[[0, 0.2, 0.4, 0.6]])],
+            min_bin_frames=2,
+            bootstrap_samples=20,
+        )
+    preparation_calls = install_toy_preparation_and_pilot(tmp_path, monkeypatch, allocated)
     original = engine.run_replica
 
     def replica(prepared, cfg, out, master, index, *args, **kwargs):

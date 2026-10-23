@@ -370,7 +370,8 @@ def test_simulation_continues_while_share_copies_fail(tmp_path, monkeypatch, rec
         atomic_json(directory / "preparation_summary.json", {"status": "completed"})
         (directory / "topology.pdb").write_text("toy")
         return SimpleNamespace(
-            summary={"model_hash": "same"}, topology_path=directory / "topology.pdb"
+            summary={"model_hash": "same"}, topology_path=directory / "topology.pdb",
+            topology=SimpleNamespace(atoms=lambda: iter(()), bonds=lambda: iter(()))
         )
 
     steps = []

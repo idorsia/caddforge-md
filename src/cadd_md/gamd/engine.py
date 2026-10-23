@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import logging
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -46,7 +47,11 @@ def _advance(simulation: Any, steps: int, progress: StageProgress) -> None:
     while steps:
         count = min(1000, steps)
         simulation.step(count)
-        progress.update(progress.current + count)
+        progress.update(
+            progress.current + count,
+            measurement_timeout_seconds=max(90, progress.interval * 3),
+            measured_elapsed_seconds=max(1e-9, time.monotonic() - progress.started),
+        )
         steps -= count
 
 
@@ -581,6 +586,13 @@ def run_replica(
         simulation.saveCheckpoint(str(checkpoint))
         files = [checkpoint]
         chunk: dict[str, Any] = {"start": manifest["step"], "end": end}
+        from caddforge.core.reporting import current_reporter
+
+        reporter = current_reporter()
+        if reporter is not None:
+            chunk["execution_attempt"] = (
+                reporter.job.metadata.get("attempt_id") or reporter.session_id
+            )
         if rows:
             coords, table = out / (stem + ".npy"), out / (stem + ".csv")
             np.save(coords, np.asarray(frames))

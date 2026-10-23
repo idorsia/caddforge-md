@@ -207,7 +207,7 @@ class GaMDWorkflow(Workflow):
 
         # Nested analysis paths are runtime staging selectors, not top-level
         # artifact binding ports that a pipeline could replace with a Path.
-        runtime_input_ports = runtime_input_ports + (
+        analysis_ports = (
             InputPort(
                 "_analysis_references",
                 ArtifactKind.FILE,
@@ -223,6 +223,8 @@ class GaMDWorkflow(Workflow):
                 runtime_selector="analysis.external_tables[]",
             ),
         )
+        selectors = {port.runtime_selector for port in runtime_input_ports}
+        runtime_input_ports = runtime_input_ports + tuple(port for port in analysis_ports if port.runtime_selector not in selectors)
         if self.config.mode == "analyze":
             backend = build_backend(
                 job.backend, self.config, options=backend_options, local_async=local_async
@@ -353,6 +355,39 @@ class GaMDWorkflow(Workflow):
                 )
             finally:
                 self.config = original
+            if self.tool_name == "gamd" and "gui_analysis_manifest" not in result.paths:
+                from .gui_results import publish_views
+
+                analysis_path = result.paths.get("analysis")
+                report = (
+                    json.loads(Path(analysis_path).read_text())
+                    if analysis_path and Path(analysis_path).is_file()
+                    else None
+                )
+                if report is not None:
+                    report = {**report, "_report_path": str(analysis_path)}
+                entries = result.extra.get("replica_results", [])
+                if self.role == "replica":
+                    entries = [
+                        {
+                            "replica_index": self.replica_index,
+                            "job_id": job.id,
+                            "status": result.status.value,
+                        }
+                    ]
+                result.paths["gui_analysis_manifest"] = publish_views(
+                    runtime.work,
+                    report,
+                    entries,
+                    warnings=[
+                        str(
+                            result.metrics.get("error")
+                            or result.extra.get("analysis_error")
+                        )
+                    ]
+                    if result.status == JobStatus.FAILED
+                    else [],
+                )
             runtime.remap_reports()
             runtime.publish(final=True)
         sync = runtime.sync_report()
@@ -473,7 +508,7 @@ class GaMDWorkflow(Workflow):
     def _execute(self, job: Job, context: RuntimeContext, runtime: Any) -> Result:
         """Run scientific work without synchronous writes to persistent storage."""
         from .engine import run_pilot, run_replica
-        from .preparation import prepare_system
+        from .preparation import atomic_json, prepare_system
 
         work = runtime.work
         if self.role == "finalize" and self.config.mode != "analyze":
@@ -521,6 +556,9 @@ class GaMDWorkflow(Workflow):
                 from .analysis import validate_cv_contract
 
                 validate_cv_contract(prepared.topology_path, self.config.analysis)
+            from cadd_md.trajectory_metadata import topology_record
+            atomic_json(work / "preparation/topology.json", topology_record(prepared.topology))
+            paths["bonded_topology"] = work / "preparation/topology.json"
             runtime.publish()
             logger.info("Starting %s dynamics (replica index %s)", self.role, self.replica_index)
             if self.role == "pilot":
@@ -560,6 +598,9 @@ class GaMDWorkflow(Workflow):
                     "checkpoint": record["checkpoint"],
                 }.items():
                     paths[key] = work / "simulation" / filename
+            if self.role == "replica":
+                from .simulation_manifest import replica_manifest
+                paths["simulation_manifest"] = replica_manifest(work, job, record)
             paths.update(
                 preparation_summary=work / "preparation" / "preparation_summary.json",
                 atom_mapping=work / "preparation" / "atom_mapping.json",
@@ -619,6 +660,8 @@ class GaMDWorkflow(Workflow):
             writer.writeheader()
             writer.writerows(entries)
         paths = {"replicas_manifest": manifest, "output_dir": out}
+        from .simulation_manifest import ensemble_manifest
+        paths["simulation_manifest"] = ensemble_manifest(out, job, self.replica_jobs)
         extra: dict[str, Any] = {"replica_results": entries, "failed_replicas": failures}
         metrics: dict[str, float | int | str] = {
             "repeats_total": len(entries),

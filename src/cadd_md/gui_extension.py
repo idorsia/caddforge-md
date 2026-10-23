@@ -21,6 +21,7 @@ from fastapi import APIRouter
 
 from .gui_api.openbpmd_api import router as openbpmd_router
 from .trajectory_analysis.gui import analysis_draft, analysis_view
+from .gamd.gui import tool_specs as gamd_specs
 
 router = APIRouter()
 router.include_router(openbpmd_router)
@@ -46,7 +47,7 @@ def openbpmd_analysis(job: Job, result: Result | None) -> dict:
 class MDGuiExtension:
     """GUI extension manifest for MD tools."""
 
-    tools = (
+    tools = gamd_specs() + (
         GuiToolSpec(
             "md/plain-md",
             "Plain MD",

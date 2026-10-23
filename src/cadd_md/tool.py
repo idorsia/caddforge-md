@@ -15,6 +15,8 @@ from .plain_md.workflow import PlainMDConfig, PlainMDWorkflow
 from .trajectory_analysis import TrajectoryAnalysisConfig, TrajectoryAnalysisWorkflow
 from .minimize import MinimizeConfig, MinimizeWorkflow
 from .gamd import GaMDConfig, GaMDWorkflow
+from .gamd.analysis_workflow import GaMDAnalysisConfig, GaMDAnalysisWorkflow
+from .gamd.resume import RESUME_SPEC
 
 
 class GaMDTool(ToolPlugin):
@@ -23,6 +25,7 @@ class GaMDTool(ToolPlugin):
     name = "gamd"
     config_cls = GaMDConfig
     workflow_cls = GaMDWorkflow
+    resume_spec = RESUME_SPEC
     input_ports = (
         InputPort("protein", ArtifactKind.PROTEIN_STRUCTURE, "protein_pdb_path", required=False),
         InputPort("complex", ArtifactKind.COMPLEX_STRUCTURE, "complex_pdb_path", required=False),
@@ -31,8 +34,15 @@ class GaMDTool(ToolPlugin):
         ("protein_states", "protein_states_path"), ("protein_links", "protein_links_path"),
         ("ligand_atom_map", "ligand_atom_map_path"), ("amber_topology", "amber_topology_path"),
         ("amber_coordinates", "amber_coordinates_path"), ("amber_mapping", "amber_mapping_path"),
-        ("source_result", "source_result_path")))
+        ("source_result", "source_result_path"))) + (
+        InputPort("analysis_references", ArtifactKind.FILE, "analysis", required=False, runtime_selector="analysis.cvs[].reference_path"),
+        InputPort("external_observations", ArtifactKind.FILE, "analysis", required=False, runtime_selector="analysis.external_tables[]"),
+    )
+
     output_ports = (
+        OutputPort("simulation_manifest", ArtifactKind.FILE, "simulation_manifest", required=False),
+        OutputPort("gui_analysis_manifest", ArtifactKind.FILE, "gui_analysis_manifest", required=False),
+        OutputPort("bonded_topology", ArtifactKind.FILE, "bonded_topology", required=False),
         OutputPort("result_record", ArtifactKind.FILE, "result_record"),
         OutputPort("replicas_manifest", ArtifactKind.TABULAR_SCORES, "replicas_manifest", required=False),
         OutputPort("trajectories", ArtifactKind.FILE, "replicas_manifest", path_collection_column="trajectory", required=False),
@@ -44,6 +54,24 @@ class GaMDTool(ToolPlugin):
         OutputPort("topology", ArtifactKind.FILE, "topology", required=False),
         OutputPort("trajectory_manifest", ArtifactKind.TABULAR_SCORES, "trajectory_manifest", required=False),
         OutputPort("amber_topology", ArtifactKind.FILE, "amber_topology", required=False),
+    )
+
+
+class GaMDAnalysisTool(ToolPlugin):
+    """Independent reweighting of explicitly selected committed GaMD sources."""
+    section = "md"
+    name = "gamd-analysis"
+    config_cls = GaMDAnalysisConfig
+    workflow_cls = GaMDAnalysisWorkflow
+    input_ports = (
+        InputPort("source", ArtifactKind.FILE, "source_result_path"),
+        InputPort("analysis_references", ArtifactKind.FILE, "analysis", required=False, runtime_selector="analysis.cvs[].reference_path"),
+        InputPort("external_observations", ArtifactKind.FILE, "analysis", required=False, runtime_selector="analysis.external_tables[]"),
+    )
+    output_ports = (
+        OutputPort("analysis", ArtifactKind.FILE, "analysis"),
+        OutputPort("gui_analysis_manifest", ArtifactKind.FILE, "gui_analysis_manifest"),
+        OutputPort("selected_replicas", ArtifactKind.TABULAR_SCORES, "selected_replicas"),
     )
 
 

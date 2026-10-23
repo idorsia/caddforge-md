@@ -37,6 +37,7 @@ md-grand = "cadd_md.tool:GrandTool"
 md-inducia = "cadd_md.tool:InduciaTool"
 md-minimize = "cadd_md.tool:MinimizeTool"
 md-gamd = "cadd_md.tool:GaMDTool"
+md-gamd-analysis = "cadd_md.tool:GaMDAnalysisTool"
 
 [project.entry-points."caddforge.gui_extensions"]
 md-gui = "cadd_md.gui_extension:MDGuiExtension"

@@ -21,7 +21,15 @@ def analysis_draft(job, result) -> dict:
     manifest = json.loads(path.read_text())
     if manifest.get("version") != 1:
         raise ValueError("Unsupported scientific manifest version")
+    if manifest.get("unavailable_sources"):
+        raise ValueError(
+            "Some completed replicas lack an exact topology/trajectory manifest. Create an analysis job with explicitly selected topology/trajectory pairs; no subset was chosen automatically."
+        )
     sources = manifest.get("sources", [])
+    if len(sources) > 500:
+        raise ValueError(
+            "This ensemble exceeds the 500-source analysis limit. Create separate analysis jobs with explicitly selected topology/trajectory pairs."
+        )
     if not sources:
         raise ValueError(
             "No successfully published simulation trajectories are available"
@@ -95,6 +103,7 @@ def analysis_view(job, result) -> dict:
         "series": series,
         "trajectories": trajectories,
         "warnings": [
+            *(["These structural measurements describe biased simulation samples; no reweighting is applied."] if "biased" in manifest.get("sampling_semantics", {}).values() else []),
             *warnings,
             "Replicas and restart segments are analyzed separately. RMSF uses each segment’s aligned mean. Preview bond orders are unspecified.",
         ],

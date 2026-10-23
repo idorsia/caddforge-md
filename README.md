@@ -924,6 +924,74 @@ This feature targets unreleased MD 0.14.0 and core 0.23.0; released bundle pins
 are unchanged. The implementation tests do not establish target-system
 convergence or quantitative free-energy accuracy.
 
+
+
+### GaMD workbench setup, monitoring and analysis
+
+The workbench exposes **GaMD** (`md/gamd`) and the independent **GaMD analysis**
+(`md/gamd-analysis`) tool. These are coordinated unreleased core/MD/GUI source
+changes; use matching controller and worker installations. Existing CLI/Python
+`md/gamd` configurations, including `mode: analyze`, remain supported.
+
+Choose Protein or Protein–ligand complex in Inputs. Complexes require an
+authoritative ligand SDF; supply charge/mapping details explicitly. Prepared Amber
+inputs require topology, coordinates and mapping together, with the original
+structure/chemistry records for validation. All inherited backend settings and
+compute profiles use the shared Compute step; resources apply to each worker.
+Local replicas run serially, while Slurm schedules them independently.
+
+Production duration is required and is per replica. The Review step displays
+requested production, phase overhead, pilot bounds, preparation model, storage
+and analysis choices. The optional Collective variables step starts in
+**Diagnostics only** mode. Add distance, dihedral, RMSD or external-observation CVs,
+then explicitly configure any 1D/2D profile axes and bins. A backbone RMSD template
+is available only on request. Save validated edits before submission. Actual
+prepared-topology selections and reference identities are checked in the worker.
+
+Monitoring shows the pilot and paginated replica tasks with current stages,
+measured advancement and stage-local ETAs. The convergence-driven pilot estimate
+is to its maximum duration. Quiet preparation stays indeterminate; heartbeats do
+not imply scientific advancement. A parent finalizer can remain queued while
+replicas run; the workflow overview explains this without changing native status.
+`caddforge logs JOB_ID --follow` includes declared child logs.
+
+Results contain replica outcomes and quality diagnostics, boost and configured
+CV traces, exact-data CSV downloads, and configured free-energy profiles with
+recorded confidence intervals and support gaps. Select a view/source/profile to
+load bounded previews, rather than all replica data. Two-dimensional profiles use
+an enlargeable recorded figure and numeric bin table. Screening flags do not prove
+convergence. These are marginal CV free energies conditional on common supported
+bins, not binding affinity or kinetics.
+
+**Analyze trajectory** prepares a separate `md/trajectory-analysis` draft with
+exact bonded topology and frame-time mappings. Its RMSD/RMSF and bounded playback
+are descriptive measurements of biased GaMD samples; no reweighting is applied.
+The full trajectory is never loaded automatically into the browser. Each replica
+retains its own physical time, including DCD sources and recorded attempt boundaries.
+
+**GaMD analysis** prepares an independent CPU-oriented reanalysis draft with source
+provenance, CVs, references, bins and analysis seed. It does not rerun dynamics or
+create another combined full trajectory. A complete successful source ensemble is
+the default. For failed ensembles, explicitly select completed replica indices;
+no subset is silently chosen. The selected indices, original outcomes and provenance
+are retained. Legacy sources without interactive manifests can be reanalyzed;
+missing authoritative topology mappings remain unavailable rather than guessed.
+
+```bash
+caddforge show-config md gamd-analysis > analysis.yaml
+caddforge run md gamd-analysis --config analysis.yaml
+```
+
+Failed/cancelled GaMD workflows offer **Resume workflow**, separate from Retry as
+new job. Review which tasks will be reused, continued from native checkpoints,
+started or finalized. Original scientific and compute settings remain read-only.
+Core rechecks the review under submission locks, preserves attempts and prevents
+duplicate submission after uncertain acknowledgement. Workers verify checkpoint
+checksums, prepared inputs, native engine/platform compatibility and archives before
+loading. Interrupted chemical preparation requires a new workflow. Completed dynamics
+can be reused for finalization-only recovery; legacy coordinate-storage policy is
+preserved. A missing/uncertain backend observation blocks unsafe resume.
+
 ## Tool: `plain-md`
 
 ### What it does

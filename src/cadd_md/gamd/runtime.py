@@ -408,7 +408,7 @@ class RuntimeFiles:
 
     def remap_reports(self) -> None:
         """Keep exported analysis table paths valid after scratch is removed."""
-        for path in self.work.rglob("analysis*.json"):
+        for path in [*self.work.rglob("analysis*.json"), *self.work.rglob("simulation-manifest.json")]:
             if any(part.startswith(".") for part in path.relative_to(self.work).parts):
                 continue
             atomic_json(path, self.public_value(json.loads(path.read_text())))

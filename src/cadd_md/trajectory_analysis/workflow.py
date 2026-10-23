@@ -130,6 +130,7 @@ class TrajectoryAnalysisWorkflow(Workflow):
                 "series": [s for r in records for s in r["series"]],
                 "trajectories": [r["trajectory"] for r in records],
                 "images": [image for r in records for image in r["images"]],
+                "sampling_semantics": {s.id: s.sampling_semantics for s in self.config.sources},
                 "sources": [
                     {"id": r["id"], "frames": r["frames"], "segments": r["segments"]}
                     for r in records
