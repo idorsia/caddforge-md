@@ -32,6 +32,8 @@
     "tests/test_plain_md_reporting.py",
     "tests/test_trajectory_analysis.py",
     "tests/test_gamd_archive.py",
-    "tests/test_gamd_gui.py"
+    "tests/test_gamd_gui.py",
+    "tests/test_fix_structure_workflow.py",
+    "tests/test_fix_structure_gui.py"
   ]
 }

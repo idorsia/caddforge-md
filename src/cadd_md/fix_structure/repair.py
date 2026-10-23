@@ -41,6 +41,8 @@ from pathlib import Path
 from collections import defaultdict
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from caddforge.core.reporting import report_stage
+
 from cadd_md.protein_states import (
     ProteinStateRecord,
     ProtonationPolicy,
@@ -3166,6 +3168,7 @@ def _repair_hydrogens(
         summary["protein_states"] = state_record.model_dump(mode="json")
         summary["protein_links"] = link_record.model_dump(mode="json")
 
+    report_stage("validation", summary="Checking repaired chemistry and configured OpenMM system validation")
     if should_validate:
         summary["openmm_system_validation"] = validate_repaired_openmm_system(
             output_pdb,
@@ -3222,6 +3225,7 @@ def fix_structure(
     with tempfile.TemporaryDirectory(dir=temporary_dir) as tmpdir:
         working = Path(tmpdir) / "working.pdb"
         shutil.copyfile(input_pdb, working)
+        report_stage("normalization", summary="Normalizing structure identifiers and reviewed residue policies")
         sanitization_metadata = sanitize_mixed_residue_pdb(
             working,
             Path(tmpdir) / "sanitized_mixed_residues.pdb",
@@ -3276,6 +3280,7 @@ def fix_structure(
         nme_aliases = canonicalize_nme_atom_names(working, canonical_nme)
         working = canonical_nme
 
+        report_stage("terminal_treatment", summary="Applying the reviewed terminal policy")
         terminal_report = {
             "requested_policy": termini_policy,
             "effective_policy": effective_termini_policy,
@@ -3373,6 +3378,7 @@ def fix_structure(
             output_pdb.with_suffix(".atom_aliases.json"), {"aliases": alias_mapping}
         )
         try:
+            report_stage("hydrogen_repair", summary="Repairing hydrogens within the reviewed chemistry decisions")
             summary = _repair_hydrogens(
                 input_pdb=working,
                 output_pdb=output_pdb,

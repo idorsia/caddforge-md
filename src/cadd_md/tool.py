@@ -163,6 +163,8 @@ class PlainMDTool(ToolPlugin):
             "molecule_sdf_paths",
             required=False,
         ),
+        InputPort("protein_states", ArtifactKind.FILE, "protein_states_path", required=False),
+        InputPort("protein_links", ArtifactKind.FILE, "protein_links_path", required=False),
         InputPort("checkpoint", ArtifactKind.FILE, "checkpoint_path", required=False),
         InputPort(
             "original_trajectory",
@@ -238,6 +240,10 @@ class FixStructureTool(ToolPlugin):
     name = "fix-structure"
     config_cls = FixStructureConfig
     workflow_cls = FixStructureWorkflow
+    @staticmethod
+    def input_fingerprint(config):
+        from .forcefield_assets import input_fingerprint
+        return input_fingerprint(config)
     input_ports = (
         InputPort("structure", ArtifactKind.FILE, "input_pdb"),
     )

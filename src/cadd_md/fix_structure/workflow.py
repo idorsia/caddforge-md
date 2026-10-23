@@ -5,28 +5,23 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import shutil
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import Field, model_validator
-
 from caddforge.config import BaseConfig
 from caddforge.core.compression import logical_suffix
 from caddforge.core.job import Job, JobStatus
-from caddforge.core.job_registry import record_job, update_status
+from caddforge.core.job_registry import record_job
 from caddforge.core.result import Result
 from caddforge.core.runtime_context import (
     RuntimeContext,
-    context_from_job,
-    invoke_with_optional_context,
 )
 from caddforge.core.workflow import Workflow
+from pydantic import Field, model_validator
 
 from cadd_md.fix_structure.repair import fix_structure
-from cadd_md.trajectory_common import TrajectoryWorkflowMixin, write_json
+from cadd_md.trajectory_common import TrajectoryWorkflowMixin
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +202,8 @@ class FixStructureWorkflow(TrajectoryWorkflowMixin, Workflow):
 
     def prepare_job(self) -> Job:
         job_id = uuid4().hex
-        run_dir = self._default_run_directory(job_id)
+        from caddforge.core.execution import default_run_directory
+        run_dir = Path(self.config.run_directory or default_run_directory("runs", job_id)).resolve()
         run_dir.mkdir(parents=True, exist_ok=True)
         job = Job(
             id=job_id,
@@ -223,145 +219,10 @@ class FixStructureWorkflow(TrajectoryWorkflowMixin, Workflow):
         return job
 
     def run(self, job: Job, context: RuntimeContext | None = None) -> Result:
-        run_dir = (job.run_directory or self._default_run_directory(job.id)).resolve()
-        context = context or context_from_job(job)
-        run_dir.mkdir(parents=True, exist_ok=True)
-        results_dir = run_dir / "results"
-        results_dir.mkdir(parents=True, exist_ok=True)
-        work_root = invoke_with_optional_context(
-            self._resolve_work_root, run_dir, context=context
-        )
-        work_root.mkdir(parents=True, exist_ok=True)
-        output_work_dir, output_dir = self._resolve_output_dirs(
-            work_root, run_dir, results_dir
-        )
-        output_work_dir.mkdir(parents=True, exist_ok=True)
-        stdout_path = run_dir / "stdout.log"
-        stderr_path = run_dir / "stderr.log"
+        """Execute repair with shared reporting and resilient publication."""
+        from .runtime import run_repair
 
-        started_at = datetime.now().astimezone()
-        job.started_at = started_at
-        update_status(
-            job.id,
-            JobStatus.RUNNING,
-            started_at=started_at,
-            registry_path=self.config.registry_path,
-        )
-
-        try:
-            if work_root != run_dir:
-                self._append_stdout_message(
-                    stdout_path,
-                    f"[fix-structure] Using scratch work root: {work_root}",
-                )
-            output_pdb = output_work_dir / self._output_filename()
-            with self._temporary_cwd(work_root):
-                repair_metadata = self._execute_repair(
-                    output_pdb, stdout_path, stderr_path, work_root
-                )
-
-            if output_work_dir != output_dir:
-                if output_dir.exists():
-                    shutil.rmtree(output_dir, ignore_errors=True)
-                self._copytree_with_metadata_fallback(output_work_dir, output_dir)
-
-            final_output_pdb = output_dir / self._output_filename()
-            summary = self._build_summary(job.id, final_output_pdb, repair_metadata)
-            results_json = results_dir / "results.json"
-            write_json(results_json, summary)
-            result_obj = Result(
-                job_id=job.id,
-                tool_name=self.tool_name,
-                status=JobStatus.COMPLETED,
-                metrics={"repaired_structure_count": 1},
-                paths={
-                    "results_json": results_json,
-                    "output_dir": output_dir,
-                    "output_pdb": final_output_pdb,
-                    "stdout_log": stdout_path,
-                    "stderr_log": stderr_path,
-                },
-                extra={
-                    "forcefields": self.config.forcefields,
-                    "membrane_lipid_resnames": self.config.membrane_lipid_resnames,
-                    "validate_openmm_system": self.config.validate_openmm_system,
-                    "sanitize_mixed_residues": self.config.sanitize_mixed_residues,
-                    "fix_nonstandard_residues": self.config.fix_nonstandard_residues,
-                    "repair_metadata": repair_metadata,
-                },
-            )
-        except (Exception, SystemExit) as exc:
-            logger.exception(
-                "Fix Structure workflow failed for job %s", job.id
-            )
-            partial_output_copied = self._copy_partial_output(
-                output_work_dir, output_dir
-            )
-            results_json = results_dir / "results.json"
-            write_json(
-                results_json,
-                {
-                    "job_id": job.id,
-                    "tool_name": self.tool_name,
-                    "status": JobStatus.FAILED.value,
-                    "error": str(exc),
-                    "partial_output_copied": partial_output_copied,
-                },
-            )
-            failed_paths = {
-                "results_json": results_json,
-                "stdout_log": stdout_path,
-                "stderr_log": stderr_path,
-            }
-            if partial_output_copied:
-                failed_paths["output_dir"] = output_dir
-            result_obj = Result(
-                job_id=job.id,
-                tool_name=self.tool_name,
-                status=JobStatus.FAILED,
-                metrics={"error": str(exc)},
-                paths=failed_paths,
-                extra={},
-            )
-        finally:
-            # Retain small chemistry diagnostics even if the bulk output copy failed.
-            diagnostics_dir = results_dir / "chemistry_diagnostics"
-            for key in (
-                "protein_states",
-                "protein_links",
-                "normalization",
-                "atom_aliases",
-            ):
-                diagnostic = output_work_dir / Path(
-                    self._output_filename()
-                ).with_suffix(f".{key}.json")
-                if diagnostic.is_file():
-                    diagnostics_dir.mkdir(parents=True, exist_ok=True)
-                    target = diagnostics_dir / diagnostic.name
-                    try:
-                        target.write_bytes(diagnostic.read_bytes())
-                        result_obj.paths[key] = target
-                    except OSError:
-                        logger.exception(
-                            "Cannot preserve chemistry diagnostic %s", diagnostic
-                        )
-                        # Keep scratch available when the durable diagnostic write fails.
-                        result_obj.paths["retained_work_root"] = work_root
-            retain_scratch = "retained_work_root" in result_obj.paths
-            if work_root != run_dir and work_root.exists() and not retain_scratch:
-                shutil.rmtree(work_root, ignore_errors=True)
-
-        result_obj.save(results_dir / "result_record.json")
-        job.status = result_obj.status
-        job.finished_at = datetime.now().astimezone()
-        job.save_metadata(run_dir / "metadata.json")
-        update_status(
-            job.id,
-            result_obj.status,
-            finished_at=job.finished_at,
-            registry_path=self.config.registry_path,
-        )
-        return result_obj
+        return run_repair(self, job, context)
 
     def _execute_repair(
         self,

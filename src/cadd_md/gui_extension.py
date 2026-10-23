@@ -22,6 +22,9 @@ from fastapi import APIRouter
 from .gui_api.openbpmd_api import router as openbpmd_router
 from .trajectory_analysis.gui import analysis_draft, analysis_view
 from .gamd.gui import tool_specs as gamd_specs
+from .fix_structure.gui import tool_spec as fix_structure_spec
+from .preparation_contract import preparation_specs
+from .forcefield_assets import retain_assets
 
 router = APIRouter()
 router.include_router(openbpmd_router)
@@ -48,12 +51,15 @@ class MDGuiExtension:
     """GUI extension manifest for MD tools."""
 
     tools = gamd_specs() + (
+        fix_structure_spec(),
         GuiToolSpec(
             "md/plain-md",
             "Plain MD",
             "Run conventional OpenMM molecular dynamics with independent replicas and exact trajectory provenance.",
             "Molecular dynamics",
             "activity",
+            preparations=preparation_specs("plain-md"),
+            job_preparer=retain_assets,
             groups=(
                 GuiFieldGroup(
                     "System",
@@ -154,6 +160,7 @@ class MDGuiExtension:
             "Evaluate binding-pose stability with metadynamics and replicate analysis.",
             "Molecular dynamics",
             "activity",
+            preparations=preparation_specs("openbpmd"),
             groups=(
                 GuiFieldGroup(
                     "Structures",

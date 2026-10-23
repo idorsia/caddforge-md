@@ -44,6 +44,14 @@ from .seed_gen import generate_replica_seeds
 
 logger = logging.getLogger(__name__)
 
+
+def effective_forcefields(config: PlainMDConfig) -> list[str]:
+    """Resolve the existing default parameter set for execution and reviewed preparation."""
+    return config.forcefields or [
+        "amber/ff14SB.xml", "amber14/tip3p.xml",
+        "amber/tip3p_HFE_multivalent.xml", "amber/phosaa10.xml",
+    ]
+
 CHECKPOINT_NAME = "checkpoint.chk"
 
 
@@ -61,6 +69,8 @@ class PlainMDConfig(BaseConfig):
         default_factory=list,
         description="Optional SDF files for non-standard molecules that need SMIRNOFF parameterization.",
     )
+    protein_states_path: Path | None = Field(default=None, description="Protein-state decisions paired with protein_links_path and this exact PDB.")
+    protein_links_path: Path | None = Field(default=None, description="Protein connectivity decisions paired with protein_states_path.")
 
     ph: float = Field(default=7.4, description="pH used when adding hydrogens.")
     system_preparation_mode: Literal["solvate", "prepared"] = Field(
@@ -161,6 +171,13 @@ class PlainMDConfig(BaseConfig):
 
     @model_validator(mode="after")
     def _validate_inputs(self) -> "PlainMDConfig":
+        if bool(self.protein_states_path) != bool(self.protein_links_path):
+            raise ValueError("Supply protein_states_path and protein_links_path together")
+        for path in (self.protein_states_path, self.protein_links_path):
+            if path is not None and not path.is_file():
+                raise ValueError(f"Missing protein chemistry record: {path}")
+        if self.checkpoint_path and self.protein_states_path:
+            raise ValueError("Checkpoint continuation must use its original preparation; do not replace protein chemistry records")
         if not self.system_pdb_path.exists():
             raise ValueError(f"system_pdb_path not found: {self.system_pdb_path}")
         if logical_suffix(self.system_pdb_path) != ".pdb":
@@ -547,6 +564,8 @@ class PlainMDWorkflow(Workflow):
                     "molecule_sdf_paths",
                     "checkpoint_path",
                     "original_trajectory_path",
+                    "protein_states_path",
+                    "protein_links_path",
                 ):
                     value = getattr(self.config, key)
                     if value is None:
@@ -559,6 +578,8 @@ class PlainMDWorkflow(Workflow):
                         copy_verified(path, target)
                         copied.append(target)
                     updates[key] = copied if isinstance(value, list) else copied[0]
+                from cadd_md.forcefield_assets import stage_forcefields
+                updates["forcefields"] = stage_forcefields(self.config.forcefields, work_root / "forcefields")
                 self.config = self.config.model_copy(update=updates)
             with self._temporary_cwd(work_root):
                 self._execute_plain_md(output_work_dir, stdout_path)
@@ -827,12 +848,7 @@ class PlainMDWorkflow(Workflow):
         return pdb, molecules
 
     def _build_force_field(self, openmm: dict[str, Any], molecules: list[Any]) -> Any:
-        forcefields = self.config.forcefields or [
-            "amber/ff14SB.xml",
-            "amber14/tip3p.xml",
-            "amber/tip3p_HFE_multivalent.xml",
-            "amber/phosaa10.xml",
-        ]
+        forcefields = effective_forcefields(self.config)
         forcefield = openmm["ForceField"](*forcefields)
         is_amoeba = any(
             "amoeba" in forcefield_name.lower() for forcefield_name in forcefields
@@ -841,6 +857,27 @@ class PlainMDWorkflow(Workflow):
             smirnoff = openmm["SMIRNOFFTemplateGenerator"](molecules=molecules)
             forcefield.registerTemplateGenerator(smirnoff.generator)
         return forcefield
+
+    def _protein_chemistry(self):
+        if self.config.protein_states_path is None:
+            return None
+        from cadd_md.protein_states import ProteinStateRecord, protein_structure, validate_state_output
+        from cadd_md.protein_links import ProteinLinkRecord, validate_protein_links
+        from cadd_md.structure_contract import sha256_file
+        states = ProteinStateRecord.model_validate_json(self.config.protein_states_path.read_text())
+        links = ProteinLinkRecord.model_validate_json(self.config.protein_links_path.read_text())
+        if states.source_sha256 != links.source_sha256:
+            raise ValueError("Protein state and linkage records are not a matched preparation pair")
+        if states.output_sha256 != sha256_file(self.config.system_pdb_path):
+            raise ValueError("Protein-state record does not match the supplied repaired PDB")
+        structure = protein_structure(self.config.system_pdb_path)
+        if structure is None:
+            raise ValueError("Protein chemistry supplied for a structure without protein")
+        import tempfile
+        with tempfile.TemporaryDirectory() as temporary:
+            validate_state_output(self.config.system_pdb_path, states, report_path=Path(temporary) / "states.json")
+        validate_protein_links(structure, links)
+        return states, links
 
     def _prepare_system(self, openmm: dict[str, Any], pdb: Any, forcefield: Any) -> Any:
         if self.config.system_preparation_mode == "solvate":
@@ -852,7 +889,12 @@ class PlainMDWorkflow(Workflow):
     ) -> Any:
         self._prepared_box_lengths_nm = None
         modeller = openmm["Modeller"](pdb.topology, pdb.positions)
-        modeller.addHydrogens(forcefield, pH=self.config.ph)
+        chemistry = self._protein_chemistry()
+        if chemistry is None:
+            modeller.addHydrogens(forcefield, pH=self.config.ph)
+        else:
+            from cadd_md.protein_handoff import add_preserved_protein_hydrogens
+            add_preserved_protein_hydrogens(modeller, forcefield, *chemistry)
         modeller.addSolvent(
             forcefield,
             model="tip3p",
@@ -866,6 +908,10 @@ class PlainMDWorkflow(Workflow):
         self, openmm: dict[str, Any], pdb: Any
     ) -> Any:
         modeller = openmm["Modeller"](pdb.topology, pdb.positions)
+        chemistry = self._protein_chemistry()
+        if chemistry is not None:
+            from cadd_md.protein_links import apply_protein_links
+            apply_protein_links(modeller.topology, chemistry[1])
         positions_nm = self._positions_in_unit(modeller.positions, openmm["nanometer"])
         if not positions_nm:
             raise RuntimeError(

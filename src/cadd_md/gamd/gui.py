@@ -206,6 +206,7 @@ def review(config):
 
 
 def tool_specs():
+    from cadd_md.preparation_contract import preparation_specs
     editor = GuiEditorSpec(
         "collective-variables",
         "Collective variables",
@@ -234,6 +235,7 @@ def tool_specs():
             "Run calibrated Gaussian accelerated MD with independent replicas and exact bias observations.",
             "Molecular dynamics",
             "activity",
+            preparations=preparation_specs("gamd"),
             input_choices=(
                 GuiInputChoiceSpec(
                     "system",

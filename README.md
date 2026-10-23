@@ -301,6 +301,39 @@ tests skip with an explicit reason when no usable GPU platform exists.
 
 ## Tool: `fix-structure`
 
+### Workbench repair and optional preparation
+
+The coordinated, unreleased workbench source exposes **Fix Structure** as a standalone
+tool. Inputs selects the exact PDB; Method makes protein protonation/pH, independent
+terminal treatment and required OpenMM force fields explicit. Advanced controls keep
+the native normalization, membrane and validation policies available. Repair adds
+protein/cap and supported membrane hydrogens; it leaves ligands/cofactors untouched
+and does not rebuild missing loops. Approximate cap geometry should be minimized
+before production MD.
+
+Results provide on-demand supplied/prepared structures in the shared molecular viewer
+and paginated chemistry, link, normalization and alias diagnostics. Failed jobs retain
+available diagnostics without advertising their structure as a successful preparation.
+Use **Use in …** to create a reviewable downstream draft with the exact PDB and paired
+chemistry records; all source files are retained independently when submitted.
+
+Plain MD, GaMD and OpenBPMD offer **Prepare with Fix Structure** after choosing a PDB
+in Inputs. It is off by default. Configure the same repair fields in the expandable
+panel. Compute inherits the calculation's entire profile, including GPU requests;
+untick inheritance to choose separate preparation compute settings. Review shows
+`Fix Structure → calculation`. Run submits one registered workflow, then starts the
+calculation only after repair and verified artifact publication succeed. Native
+stage progress, logs and results remain accessible, including GaMD's pilot/replicas.
+The parent links to the calculation's analysis and owns a single combined export.
+
+Checkpoint or prebuilt Amber starts, existing chemistry records/mappings and conflicting
+hydrogen/custom-script settings disable automatic repair with an explanation. No
+scientific retry is implicit. **Resume workflow** reviews stopped stages, reuses
+verified repair and delegates supported checkpoint recovery; **Retry as new** retains
+the original two-stage setup. A stopped coordinator may reattach to known live stages
+without resubmitting them. Uncertain submissions require reconciliation.
+
+
 ### What it does
 The `fix-structure` tool conservatively repairs protein hydrogens in a protein-only PDB, protein-ligand complex PDB, or existing POPC/POPE membrane system before OpenMM simulations.
 
@@ -923,7 +956,6 @@ restart contract and scientific qualification limits](examples/gamd/README.md).
 This feature targets unreleased MD 0.14.0 and core 0.23.0; released bundle pins
 are unchanged. The implementation tests do not establish target-system
 convergence or quantitative free-energy accuracy.
-
 
 
 ### GaMD workbench setup, monitoring and analysis
