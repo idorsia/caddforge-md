@@ -149,6 +149,37 @@ def publish_views(
                     f"Replica {replica} · {label}",
                     payload,
                 )
+            calibration = diagnostics.get(int(replica), {}).get("calibration")
+            if calibration is not None:
+                payload = {
+                    "kind": "metrics",
+                    "warnings": calibration["warnings"],
+                    "images": [
+                        {**figure, "path": relative(Path(figure["path"]))}
+                        for figure in calibration.get("figures", [])
+                    ],
+                    "series": [],
+                }
+                if calibration.get("screen_csv"):
+                    screen = Path(calibration["screen_csv"])
+                    with screen.open() as handle:
+                        keys = next(csv.reader(handle))
+                    payload.update(
+                        kind="table", table_path=relative(screen),
+                        columns=_columns(keys, set(keys) - {"component", "status"}),
+                    )
+                    history = Path(calibration["history_csv"])
+                    for column in calibration["columns"]:
+                        points, _ = csv_preview(history, "time_before_calibration_end_ns", column)
+                        component = column.split("_")[0].title()
+                        statistic = "mean" if "_mean_" in column else "standard deviation"
+                        label = f"{component} energy {statistic}"
+                        payload["series"].append({
+                            "label": label, "x_label": "Time relative to last calibration record",
+                            "x_unit": "ns", "y_label": label, "y_unit": "kJ/mol",
+                            "points": points, "csv": relative(history),
+                        })
+                view("diagnostics", f"{replica}-calibration", f"Replica {replica} · Calibration", payload)
         for name, profile in report.get("profiles", {}).items():
             config = next(
                 p for p in report["analysis_config"]["profiles"] if p["name"] == name

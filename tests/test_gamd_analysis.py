@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from pathlib import Path
 
 from cadd_md.gamd import AnalysisConfig, CV, Profile
 from cadd_md.gamd.analysis import (
@@ -151,3 +152,69 @@ def test_hierarchical_intervals_are_reproducible_when_sampling_is_sufficient():
     assert np.isfinite(a["ci"]).all()
     assert a["ci"] == pytest.approx(b["ci"])
     assert "insufficient_independent_blocks" not in a["flags"]
+
+
+def test_calibration_plots_preserve_history_and_explain_actual_screen(tmp_path, monkeypatch):
+    import csv
+    from matplotlib.figure import Figure
+    from cadd_md.gamd.calibration import calibration_quality, publish_calibration_diagnostics
+
+    record = {
+        "replica_index": 3, "timestep_fs": 2,
+        "calibration_windows": [
+            {"step": 50000 * (i + 1), "statistics": {
+                "Vavg_Total": -1000.0, "sigmaV_Total": 10.0,
+                "Vavg_Dihedral": float(i), "sigmaV_Dihedral": 2.0,
+            }} for i in range(30)
+        ],
+    }
+    figures = []
+    save = Figure.savefig
+
+    def capture(figure, *args, **kwargs):
+        figures.append(figure)
+        return save(figure, *args, **kwargs)
+
+    monkeypatch.setattr(Figure, "savefig", capture)
+    diagnostics = publish_calibration_diagnostics(record, tmp_path)
+    with open(diagnostics["history_csv"]) as handle:
+        history = list(csv.DictReader(handle))
+    assert len(history) == 30
+    assert float(history[0]["time_before_calibration_end_ns"]) == pytest.approx(-2.9)
+    assert float(history[-1]["time_before_calibration_end_ns"]) == 0
+    assert float(history[-1]["dihedral_mean_kj_mol"]) == 29
+    with open(diagnostics["screen_csv"]) as handle:
+        total, dihedral = list(csv.DictReader(handle))
+    assert total["status"] == "passed"
+    assert dihedral["status"] == "flagged"
+    assert float(dihedral["mean_range_kj_mol"]) == 4
+    assert float(dihedral["mean_limit_kj_mol"]) == 1
+    assert float(dihedral["sigma_range_kj_mol"]) == 0
+    assert float(dihedral["sigma_limit_kj_mol"]) == pytest.approx(0.2)
+    assert calibration_quality(record["calibration_windows"][-5:]) == ["unstable_calibration_dihedral"]
+    assert len(figures[0].axes[0].lines[0].get_xdata()) == 30
+    recent = figures[1].axes[0]
+    assert recent.lines[0].get_xdata() == pytest.approx(np.linspace(-1.9, 0, 20))
+    assert recent.patches[0].get_x() == pytest.approx(-0.4)
+    assert recent.patches[0].get_width() == pytest.approx(0.4)
+    assert all(Path(f["path"]).is_file() for f in diagnostics["figures"])
+
+
+def test_calibration_legacy_sources_and_short_single_boost_records(tmp_path):
+    import csv
+    from cadd_md.gamd.calibration import calibration_quality, publish_calibration_diagnostics
+
+    unavailable = publish_calibration_diagnostics({"replica_index": 0}, tmp_path / "legacy")
+    assert "history_csv" not in unavailable
+    assert any("unavailable" in warning for warning in unavailable["warnings"])
+    record = {"replica_index": 0, "timestep_fs": 2, "calibration_windows": [
+        {"step": 100, "statistics": {"Vavg_Total": -1000, "sigmaV_Total": 10}}
+    ]}
+    diagnostics = publish_calibration_diagnostics(record, tmp_path / "short")
+    with open(diagnostics["screen_csv"]) as handle:
+        total, dihedral = list(csv.DictReader(handle))
+    assert total["status"] == "insufficient_windows"
+    assert dihedral["status"] == "not_recorded"
+    assert dihedral["mean_range_kj_mol"] == ""
+    assert calibration_quality(record["calibration_windows"]) == ["few_calibration_windows"]
+    assert diagnostics["columns"] == ["total_mean_kj_mol", "total_sd_kj_mol"]

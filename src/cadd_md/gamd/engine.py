@@ -15,6 +15,7 @@ import numpy as np
 from caddforge.core.progress import StageProgress
 
 from .checkpoints import commit_checkpoint
+from .calibration import calibration_quality
 from .config import GaMDConfig
 from .preparation import PreparedSystem, atomic_json
 from .science import dual_bias, parameter_record, parameters, stream_seed
@@ -676,18 +677,3 @@ def run_replica(
             if report.get("errors"):
                 logger.warning("Optional coordinate cleanup deferred: %s", report["errors"])
     return manifest
-
-
-def calibration_quality(windows: list[dict[str, Any]]) -> list[str]:
-    """Engineering screening of recent energy statistics, not proof of convergence."""
-    if len(windows) < 5:
-        return ["few_calibration_windows"]
-    flags = []
-    for name in ("Total", "Dihedral"):
-        sigmas = np.array([w["statistics"].get("sigmaV_" + name, 0) for w in windows])
-        means = np.array([w["statistics"].get("Vavg_" + name, 0) for w in windows])
-        if np.any(sigmas > 0) and (
-            np.ptp(sigmas) > 0.1 * np.mean(sigmas) or np.ptp(means) > 0.5 * np.mean(sigmas)
-        ):
-            flags.append("unstable_calibration_" + name.lower())
-    return flags

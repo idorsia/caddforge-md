@@ -106,6 +106,17 @@ def test_independent_analysis_reuses_archive_without_dynamics_or_full_trajectory
     )
     assert len(payload["series"][0]["points"]) == 20
     assert payload["series"][0]["x_unit"] == "ns"
+    calibration_row = next(v for v in views if v["group_id"] == "0-calibration")
+    calibration = json.loads((index.parent / calibration_row["manifest"]).read_text())
+    assert len(calibration["images"]) == 2
+    assert len(calibration["series"]) == 4
+    assert calibration["series"][0]["x_unit"] == "ns"
+    assert calibration["series"][0]["y_unit"] == "kJ/mol"
+    assert calibration["series"][0]["points"][-1][0] == 0
+    assert all((index.parent / image["path"]).is_file() for image in calibration["images"])
+    with (index.parent / calibration["table_path"]).open() as handle:
+        assert len(list(csv.DictReader(handle))) == 2
+    assert Path(result.paths["analysis"]).parent in (index.parent / calibration["table_path"]).resolve().parents
     assert get_metadata(job)["source_job_ids"] == ["original"]
 
 
@@ -113,6 +124,30 @@ def get_metadata(job):
     return json.loads((Path(job.run_directory) / "metadata.json").read_text())[
         "metadata"
     ]
+
+
+def test_calibration_artifacts_are_delivered_by_shared_gui(tmp_path):
+    gui = pytest.importorskip("caddforge_gui.analysis")
+    from caddforge.gui import discover_gui_extensions
+    from caddforge_gui.config import GuiConfig
+    from caddforge_gui.workbench import Workbench
+
+    src, _ = source(tmp_path / "original")
+    cfg = GaMDAnalysisConfig(
+        source_result_path=src, run_directory=tmp_path / "runs/analysis",
+        registry_path=tmp_path / "registry.sqlite",
+    )
+    job = GaMDAnalysisWorkflow(cfg).submit()
+    extension = next(e for e in discover_gui_extensions() if e.plugin_id == "md")
+    store = gui.AnalysisStore(Workbench(
+        GuiConfig(runs_root=tmp_path / "runs", registry_path=cfg.registry_path), [extension],
+    ))
+    page = store.page(job.id, view_id="diagnostics", group_id="0-calibration")
+    assert len(page["images"]) == 2
+    assert len(page["series"]) == 4
+    assert all(s["csv"].startswith(f"/api/v1/jobs/{job.id}/artifacts/") for s in page["series"])
+    assert all(len(s["points"]) <= 4000 for s in page["series"])
+    assert page["total"] == 2
 
 
 def test_partial_ensemble_requires_explicit_completed_replica_selection(tmp_path):

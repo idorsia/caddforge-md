@@ -13,6 +13,7 @@ import textwrap
 import numpy as np
 
 from .config import AnalysisConfig, Profile
+from .calibration import publish_calibration_diagnostics
 from .preparation import atomic_json
 from .trajectory import atom_identity as _atom_identity, production_chunks, simulation_entries
 
@@ -511,6 +512,7 @@ def analyze_gamd(
             "anharmonicity": anharmonicity(bias),
             "component_covariance": np.cov(replica["components"].T, ddof=0).tolist(),
             "calibration_flags": replica["simulation"].get("quality_flags", []),
+            "calibration": publish_calibration_diagnostics(replica["simulation"], output_dir),
             "parameters": replica["simulation"]["parameters"],
         }
         report["boost_diagnostics"].append(diagnostics)

@@ -995,6 +995,19 @@ an enlargeable recorded figure and numeric bin table. Screening flags do not pro
 convergence. These are marginal CV free energies conditional on common supported
 bins, not binding affinity or kinetics.
 
+End-of-run analysis automatically writes per-replica calibration diagnostics. In
+Results, select Diagnostics and **Replica N · Calibration** to inspect full-history
+and final-20-window figures, interactive total/dihedral energy means and standard
+deviations, and a table explaining the last-five-window screening thresholds.
+The five screened records are highlighted in orange in both figures. Exact data
+are retained in `analysis/replica_N-calibration.csv` and
+`analysis/replica_N-calibration-screen.csv`; the PNGs use `-history` and `-recent`
+suffixes. Full history includes earlier preparation/statistics phases where recorded.
+These are range checks, not automatic trend classifications or convergence tests.
+The independent GaMD analysis tool also generates these artifacts for existing runs
+with saved calibration history, without rerunning dynamics. Missing legacy history
+is reported as unavailable. Existing completed result views are not modified in place.
+
 **Analyze trajectory** prepares a separate `md/trajectory-analysis` draft with
 exact bonded topology and frame-time mappings. Its RMSD/RMSF and bounded playback
 are descriptive measurements of biased GaMD samples; no reweighting is applied.

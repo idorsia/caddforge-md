@@ -522,6 +522,15 @@ def test_submission_runs_registered_independent_replicas_and_reducer(
     if not fail_replica:
         import mdtraj as md
 
+        analysis = json.loads(result.paths["analysis"].read_text())
+        for diagnostic in analysis["boost_diagnostics"]:
+            calibration = diagnostic["calibration"]
+            for path in [calibration["history_csv"], calibration["screen_csv"],
+                         *(figure["path"] for figure in calibration["figures"])]:
+                assert Path(path).is_file()
+                assert Path(path).is_relative_to(result.paths["output_dir"])
+                exported = export / "gamd" / Path(path).relative_to(result.paths["output_dir"])
+                assert exported.is_file()
         assert result.paths["trajectory"].parent == result.paths["output_dir"]
         assert result.paths["trajectory"].suffix == f".{trajectory_format}"
         combined = md.load(str(result.paths["trajectory"]), top=str(result.paths["topology"]))
