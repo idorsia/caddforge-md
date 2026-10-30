@@ -2,61 +2,25 @@
 
 from __future__ import annotations
 
-import hashlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Protocol
 
 from caddforge.core import Job
-from caddforge.core.filesystem import copy_verified
 
 
 def stage_forcefields(names: list[str], destination: Path) -> list[str]:
-    """Stage declared local Includes, rewriting paths but no parameter values."""
-    copied: dict[Path, Path] = {}
-    visiting: set[Path] = set()
+    """Retain local XML Include closures using the shared dependency copier."""
+    from caddforge.core.xml_dependencies import stage_xml_dependencies
 
-    def stage(source: Path) -> Path:
-        source = source.resolve()
-        if source in visiting:
-            raise ValueError("Cyclic custom force-field XML Includes")
-        if source in copied:
-            return copied[source]
-        visiting.add(source)
-        target = (
-            destination
-            / hashlib.sha256(str(source).encode()).hexdigest()[:16]
-            / source.name
-        )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tree = ET.parse(source)
-        changed = False
-        for include in tree.findall(".//Include"):
-            name = include.get("file")
-            if not name:
-                raise ValueError("Force-field Include is missing its file")
-            candidate = Path(name)
-            candidate = (
-                candidate if candidate.is_absolute() else source.parent / candidate
-            )
-            if candidate.is_file():
-                include.set("file", str(stage(candidate)))
-                changed = True
-            elif (
-                Path(name).is_absolute()
-                or "/" in name
-                and not name.startswith(("amber", "charmm"))
-            ):
-                raise FileNotFoundError(f"Missing force-field Include: {candidate}")
-        if changed:
-            tree.write(target, encoding="utf-8", xml_declaration=True)
-        else:
-            copy_verified(source, target)
-        copied[source] = target
-        visiting.remove(source)
-        return target
-
-    return [str(stage(Path(name))) if Path(name).is_file() else name for name in names]
+    return stage_xml_dependencies(
+        names,
+        destination,
+        allow_external_include=lambda name: (
+            not Path(name).is_absolute()
+            and ("/" not in name or name.startswith(("amber", "charmm")))
+        ),
+    )
 
 
 class ForcefieldConfig(Protocol):
