@@ -22,6 +22,8 @@ from caddforge.core.runtime_context import (
 
 from cadd_md.forcefield_assets import stage_forcefields
 
+from .artifacts import CHEMISTRY, NO_PROTEIN, validate_artifacts
+
 if TYPE_CHECKING:
     from .workflow import FixStructureWorkflow
 
@@ -47,6 +49,9 @@ def run_repair(
         record_job(job, original.registry_path)
     result = Result(job.id, job.tool_name, JobStatus.FAILED)
     publication_complete = False
+    contract_failed = False
+    verified_paths: dict[str, Path] = {}
+    verified_hashes: dict[str, str] = {}
     with job_reporting(job, context, original) as reporter:
         reporter.attach_logger("cadd_md.fix_structure")
         stdout, stderr = work / "stdout.log", work / "stderr.log"
@@ -79,6 +84,13 @@ def run_repair(
                     metadata = workflow._execute_repair(
                         output_work / filename, stdout, stderr, work
                     )
+                result.extra["repair_metadata"] = metadata
+                try:
+                    verified_paths = validate_artifacts(output_work / filename, metadata)
+                    verified_hashes = {key: file_sha256(path) for key, path in verified_paths.items()}
+                except Exception:
+                    contract_failed = True
+                    raise
                 result.status = JobStatus.COMPLETED
                 result.metrics = {"repaired_structure_count": 1}
                 result.extra = {
@@ -89,9 +101,12 @@ def run_repair(
                     "sanitize_mixed_residues": original.sanitize_mixed_residues,
                     "fix_nonstandard_residues": original.fix_nonstandard_residues,
                 }
+                if not metadata["protein_detected"]:
+                    result.extra["unavailable_outputs"] = {key: NO_PROTEIN for key in CHEMISTRY}
                 summary = workflow._build_summary(job.id, output / filename, metadata)
             except (Exception, SystemExit) as error:
                 logger.exception("Structure repair failed")
+                result.status = JobStatus.FAILED
                 result.metrics = {"error": str(error)}
                 summary = {
                     "job_id": job.id,
@@ -119,7 +134,11 @@ def run_repair(
                     stderr_log=root / "stderr.log",
                 )
                 if result.status == JobStatus.COMPLETED:
-                    result.paths["output_pdb"] = output / workflow._output_filename()
+                    published = validate_artifacts(output / filename, metadata)
+                    for key, path in published.items():
+                        if file_sha256(path) != verified_hashes[key]:
+                            raise OSError(f"Published repair artifact '{key}' differs from its verified source")
+                    result.paths.update(published)
                 for key in (
                     "protein_states",
                     "protein_links",
@@ -129,7 +148,7 @@ def run_repair(
                     path = output / Path(workflow._output_filename()).with_suffix(
                         f".{key}.json"
                     )
-                    if path.is_file():
+                    if result.status != JobStatus.COMPLETED and path.is_file():
                         result.paths[key] = path
                 source_copy = root / "results" / "input_structure.pdb"
                 copy_verified(original.input_pdb, source_copy)
@@ -159,7 +178,9 @@ def run_repair(
                 publication_complete = False
                 result.status = JobStatus.FAILED
                 result.extra["publication_error"] = str(error)
-                result.metrics["error"] = str(error)
+                previous_error = result.metrics.get("error")
+                result.metrics["error"] = (f"{previous_error}; publication failed: {error}"
+                                           if previous_error else str(error))
                 context.retain_scratch(
                     "Repair artifacts or diagnostics remain unsynchronized"
                 )
@@ -172,6 +193,16 @@ def run_repair(
                     },
                 )
                 result.paths["retained_work_root"] = work
+            if contract_failed:
+                publication_complete = False
+                result.paths["retained_work_root"] = work
+                context.retain_scratch("Repair artifact contract failed; retained output permits diagnosis")
+                atomic_write_json(work / "repair-recovery.json", {
+                    "job_id": job.id, "work_root": str(work), "result": result.to_dict(),
+                })
+            summary["status"] = result.status.value
+            if result.status == JobStatus.FAILED:
+                summary["error"] = result.metrics.get("error", "Repair failed")
             reporter.finish(result.status.value.lower())
         if not logs.report.complete:
             publication_complete = False

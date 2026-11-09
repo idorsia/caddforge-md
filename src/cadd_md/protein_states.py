@@ -537,11 +537,13 @@ def validate_state_output(
     path: Path,
     record: ProteinStateRecord,
     *,
-    report_path: Path,
+    report_path: Path | None = None,
     complete: bool = True,
     allow_external_bonds: bool = False,
 ) -> None:
     """Verify serialized names and diagnostic hydrogen inventory against decisions.
+
+    Omit report_path to validate without changing any artifact file.
 
     Validated prepared systems may retain parameterized protein–environment
     bonds. Inspect the complete structure for those callers without invoking the
@@ -573,4 +575,5 @@ def validate_state_output(
             )
             item.output_hydrogens = sorted(by_residue[output.index])
     record.output_sha256 = sha256_file(path)
-    write_record(report_path, record)
+    if report_path is not None:
+        write_record(report_path, record)

@@ -2967,6 +2967,7 @@ def _repair_hydrogens(
     should_validate = should_validate_openmm_system(validate_mode, lipid_counts)
     summary: Dict[str, object] = {
         "membrane_lipid_resnames": sorted(lipid_resnames),
+        "protein_detected": protein_input is not None,
         "detected_membrane_lipids": lipid_counts,
         "detected_membrane_lipids_by_topology": topology_lipid_counts,
         "detected_membrane_lipids_by_pdb_text": pdb_lipid_counts,
@@ -3407,6 +3408,11 @@ def fix_structure(
             "aliases": alias_mapping + summary.get("amber_atom_aliases", []),
         })
         summary["nonstandard_residue_normalization"] = normalization_metadata
+        from cadd_md.fix_structure.artifacts import artifact_manifest
+
+        summary["artifacts"] = artifact_manifest(
+            output_pdb, protein_detected=summary["protein_detected"]
+        )
 
     if not quiet:
         print(f"Wrote corrected PDB: {output_pdb}", file=sys.stderr)

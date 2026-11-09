@@ -24,6 +24,22 @@ def _write(path: Path, text: str = "x") -> Path:
     return path
 
 
+
+def _synthetic_repair_artifacts(source: Path, output: Path) -> dict:
+    """Build a complete recorded handoff from generated protein coordinates."""
+    from cadd_md.fix_structure.artifacts import artifact_manifest
+    from cadd_md.protein_states import protein_structure, plan_protein_states, validate_state_output
+    from cadd_md.protein_links import detect_protein_links
+    from cadd_md.structure_contract import write_record
+    _write(output, source.read_text())
+    structure = protein_structure(output)
+    states = plan_protein_states(structure)
+    validate_state_output(output, states, report_path=output.with_suffix(".protein_states.json"))
+    write_record(output.with_suffix(".protein_links.json"), detect_protein_links(structure))
+    for key in ("normalization", "atom_aliases"):
+        _write(output.with_suffix(f".{key}.json"), '{}')
+    return {"protein_detected": True, "artifacts": artifact_manifest(output, protein_detected=True)}
+
 def _pdb_atom(
     serial: int,
     name: str,
@@ -426,7 +442,7 @@ def test_config_validation_and_defaults(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_run_local_mode_writes_results(tmp_path: Path, monkeypatch) -> None:
-    input_pdb = _write(tmp_path / "complex.pdb", "ATOM\n")
+    input_pdb = _terminal_input(tmp_path)
     run_dir = tmp_path / "runs" / "repair_local"
     cfg = FixStructureConfig(
         input_pdb=input_pdb,
@@ -448,9 +464,9 @@ def test_run_local_mode_writes_results(tmp_path: Path, monkeypatch) -> None:
         assert kwargs["fix_nonstandard_residues"] == "auto"
         assert kwargs["protonation_policy"] == "preserve"
         assert kwargs["residue_states"] == {}
-        _write(kwargs["output_pdb"], "REPAIRED\n")
-        _write(kwargs["output_pdb"].with_suffix(".protein_states.json"), '{"policy": "preserve"}')
+        artifacts = _synthetic_repair_artifacts(input_pdb, kwargs["output_pdb"])
         return {
+            **artifacts,
             "detected_membrane_lipids": {},
             "pdb_sanitization": {"sanitized": False},
             "openmm_system_validation": {"enabled": False, "reason": "no_membrane_lipids_detected"},
@@ -463,7 +479,7 @@ def test_run_local_mode_writes_results(tmp_path: Path, monkeypatch) -> None:
     assert result.status == JobStatus.COMPLETED
     assert job.tool_name == result.tool_name == "fix-structure"
     assert result.paths["output_pdb"] == run_dir / "results" / "output" / "repaired.pdb"
-    assert (run_dir / "results" / "output" / "repaired.pdb").read_text(encoding="utf-8") == "REPAIRED\n"
+    assert (run_dir / "results" / "output" / "repaired.pdb").read_text(encoding="utf-8") == input_pdb.read_text()
     summary = json.loads((run_dir / "results" / "results.json").read_text(encoding="utf-8"))
     assert summary["tool_name"] == "fix-structure"
     assert summary["membrane_lipid_resnames"] == ["POPC", "POPE"]
@@ -481,7 +497,7 @@ def test_run_slurm_mode_runs_in_scratch_copies_back_results_and_cleans_scratch(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    input_pdb = _write(tmp_path / "complex.pdb", "ATOM\n")
+    input_pdb = _terminal_input(tmp_path)
     run_dir = tmp_path / "runs" / "repair_slurm"
     scratch = tmp_path / "scratch_area"
     cfg = FixStructureConfig(
@@ -496,11 +512,11 @@ def test_run_slurm_mode_runs_in_scratch_copies_back_results_and_cleans_scratch(
     monkeypatch.setenv("SLURM_JOB_ID", "123")
     monkeypatch.setattr(wf, "_resolve_work_root", lambda _run_dir: scratch)
 
-    def fake_repair(**kwargs) -> None:
+    def fake_repair(**kwargs) -> dict:
         assert Path.cwd() == scratch
         assert kwargs["temporary_dir"] == scratch
         assert kwargs["output_pdb"] == scratch / cfg.output_dir_name / "repaired.pdb"
-        _write(kwargs["output_pdb"], "REPAIRED\n")
+        return _synthetic_repair_artifacts(input_pdb, kwargs["output_pdb"])
 
     monkeypatch.setattr(repair_workflow_mod, "fix_structure", fake_repair)
     previous_cwd = Path.cwd()

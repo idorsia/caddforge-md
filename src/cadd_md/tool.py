@@ -249,8 +249,8 @@ class FixStructureTool(ToolPlugin):
     )
     output_ports = (
         OutputPort("repaired_structure", ArtifactKind.FILE, "output_pdb"),
-        OutputPort("protein_states", ArtifactKind.FILE, "protein_states"),
-        OutputPort("protein_links", ArtifactKind.FILE, "protein_links"),
+        OutputPort("protein_states", ArtifactKind.FILE, "protein_states", required=False),
+        OutputPort("protein_links", ArtifactKind.FILE, "protein_links", required=False),
         OutputPort("normalization", ArtifactKind.FILE, "normalization"),
         OutputPort("atom_aliases", ArtifactKind.FILE, "atom_aliases"),
         OutputPort("output_dir", ArtifactKind.DIRECTORY, "output_dir"),

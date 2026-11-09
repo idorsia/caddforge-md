@@ -326,6 +326,15 @@ calculation only after repair and verified artifact publication succeed. Native
 stage progress, logs and results remain accessible, including GaMD's pilot/replicas.
 The parent links to the calculation's analysis and owns a single combined export.
 
+Repair workers declare the artifacts they produced and whether protein residues were
+recognized. Before success, they verify the PDB, normalization/alias diagnostics and,
+for protein repairs, both chemistry records against the exact repaired structure.
+Required missing, malformed or mismatched records fail preparation and retain recovery
+evidence. Publication verifies the persistent copies before exposing result paths.
+Standalone repairs without recognized protein do not fabricate protein records;
+automatic MD preparation still requires the pair and reports why it is unavailable.
+These artifact-contract checks are coordinated unreleased source changes.
+
 Checkpoint or prebuilt Amber starts, existing chemistry records/mappings and conflicting
 hydrogen/custom-script settings disable automatic repair with an explanation. No
 scientific retry is implicit. **Resume workflow** reviews stopped stages, reuses
