@@ -3,6 +3,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 import json
+import os
 import shutil
 import threading
 
@@ -15,6 +16,14 @@ from cadd_md.gamd import GaMDConfig, GaMDWorkflow
 from cadd_md.gamd.preparation import atomic_json
 from cadd_md.gamd.runtime import RuntimeFiles
 from cadd_md.structure_contract import sha256_file
+
+
+def patch_directory_scan(monkeypatch, scan):
+    """Intercept both os.walk and Python 3.10 pathlib's cached scanner."""
+    monkeypatch.setattr(os, "scandir", scan)
+    accessor = getattr(Path, "_accessor", None)
+    if accessor is not None:
+        monkeypatch.setattr(type(accessor), "scandir", staticmethod(scan))
 
 
 @pytest.mark.parametrize("outage", ["checkpoint", "journal"])
@@ -215,6 +224,56 @@ def runtime_job(tmp_path, monkeypatch):
     monkeypatch.setenv("SLURM_JOB_ID", "123")
     monkeypatch.setenv("SLURM_TMPDIR", str(tmp_path / "node-scratch"))
     return config, job, allocated_runtime_context(job)
+
+
+@pytest.mark.parametrize("operation", ["publish", "remap_reports"])
+def test_runtime_scans_prune_private_directories_before_descending(tmp_path, monkeypatch, operation):
+    config, job, context = runtime_job(tmp_path, monkeypatch)
+    with RuntimeFiles(config, context, job.id) as runtime:
+        monkeypatch.setattr(runtime.queue, "start", lambda: None)
+        scientific = runtime.work / "simulation/data.txt"
+        scientific.parent.mkdir()
+        scientific.write_text("scientific evidence")
+        report = runtime.work / "simulation/analysis.json"
+        atomic_json(report, {"artifact": str(scientific)})
+        for private in (".snapshots/deleting", ".inputs/retained"):
+            directory = runtime.work / private
+            directory.mkdir(parents=True)
+            (directory / "analysis.json").write_text("not a scientific report")
+        original = os.scandir
+
+        def scan(directory):
+            path = Path(directory)
+            if path.is_relative_to(runtime.work):
+                assert not any(part.startswith(".") for part in path.relative_to(runtime.work).parts), (
+                    "Private directories can disappear concurrently and must never be scanned"
+                )
+            return original(directory)
+
+        patch_directory_scan(monkeypatch, scan)
+        getattr(runtime, operation)()
+        if operation == "remap_reports":
+            assert json.loads(report.read_text())["artifact"] == str(runtime.output / "simulation/data.txt")
+    if operation == "publish":
+        assert runtime.sync_report()["complete"]
+        assert (runtime.output / "simulation/data.txt").read_text() == "scientific evidence"
+
+
+def test_runtime_scan_propagates_scientific_directory_errors(tmp_path, monkeypatch):
+    config, job, context = runtime_job(tmp_path, monkeypatch)
+    with RuntimeFiles(config, context, job.id) as runtime:
+        scientific = runtime.work / "simulation"
+        scientific.mkdir()
+        original = os.scandir
+
+        def scan(directory):
+            if Path(directory) == scientific:
+                raise PermissionError("Scientific artifacts are inaccessible")
+            return original(directory)
+
+        patch_directory_scan(monkeypatch, scan)
+        with pytest.raises(PermissionError, match="Scientific artifacts"):
+            runtime.publish()
 
 
 def pilot_preparation(tmp_path):

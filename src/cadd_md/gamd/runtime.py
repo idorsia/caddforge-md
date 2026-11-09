@@ -5,10 +5,11 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import os
 import shutil
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any, TypeVar
@@ -252,6 +253,19 @@ class RuntimeFiles:
                 return Path(result) if isinstance(value, Path) else result
         return value
 
+    def _output_files(self) -> Iterator[Path]:
+        """Prune private runtime directories before walking scientific outputs."""
+        def fail(error: OSError) -> None:
+            raise error
+
+        for directory, children, filenames in os.walk(self.work, onerror=fail):
+            # The sync worker owns and concurrently removes snapshot directories.
+            # Filtering after rglob() yields entries is too late on Python 3.10.
+            children[:] = [name for name in children if not name.startswith(".")]
+            for name in filenames:
+                if not name.startswith("."):
+                    yield Path(directory) / name
+
     def publish(self, *, final: bool = False, files: list[Path] | None = None) -> None:
         """Queue immutable files then versioned manifest snapshots, using only local I/O."""
         if not self.remote:
@@ -267,7 +281,7 @@ class RuntimeFiles:
             return
         files = [
             p
-            for p in (self.work.rglob("*") if files is None or final else files)
+            for p in (self._output_files() if files is None or final else files)
             if p.is_file()
             and not any(part.startswith(".") for part in p.relative_to(self.work).parts)
             and not (
@@ -408,10 +422,9 @@ class RuntimeFiles:
 
     def remap_reports(self) -> None:
         """Keep exported analysis table paths valid after scratch is removed."""
-        for path in [*self.work.rglob("analysis*.json"), *self.work.rglob("simulation-manifest.json")]:
-            if any(part.startswith(".") for part in path.relative_to(self.work).parts):
-                continue
-            atomic_json(path, self.public_value(json.loads(path.read_text())))
+        for path in self._output_files():
+            if path.match("analysis*.json") or path.name == "simulation-manifest.json":
+                atomic_json(path, self.public_value(json.loads(path.read_text())))
 
     def sync_report(self) -> dict[str, Any]:
         """Describe unresolved publication without hiding its recoverable sources."""
