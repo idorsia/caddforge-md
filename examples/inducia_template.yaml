@@ -84,3 +84,8 @@ pose_manifest_filename: pose_manifest.csv
 best_complex_filename: best_complex.pdb
 best_protein_filename: best_protein.pdb
 best_ligand_filename: best_ligand.sdf
+
+# Shared worker reporting settings.
+progress_update_interval_seconds: 5
+heartbeat_interval_seconds: 30
+log_sync_interval_seconds: 30

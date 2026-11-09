@@ -246,11 +246,14 @@ def test_cli_show_config_command_emits_complete_schema(monkeypatch) -> None:
         assert set(payload[field_name]) == set(model.model_fields)
 
 
-def test_release_metadata_records_tag_derived_versioning() -> None:
+def test_release_metadata_records_explicit_version() -> None:
     project = tomllib.loads(PYPROJECT_PATH.read_text(encoding="utf-8"))
 
-    assert project["project"]["dynamic"] == ["version"]
-    assert project["tool"]["hatch"]["version"]["source"] == "vcs"
+    from packaging.version import Version
+
+    version = Version(project["project"]["version"])
+    assert not version.is_devrelease and version.local is None
+    assert "version" not in project["project"].get("dynamic", [])
     assert set(project["project"]["optional-dependencies"]["test"]) == {
         "hypothesis>=6.0",
         "pytest>=8.0",

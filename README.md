@@ -1,18 +1,15 @@
 # CADDForge MD Plugin
 
 Install this plugin with `python -m pip install caddforge-md`. It depends directly
-on `caddforge-core>=0.23.0` in the source targeting MD `0.14.0`; Python imports
-and CLI commands still use `caddforge`. The currently published MD `0.13.0`
-requires core `>=0.21.0` and does not contain GaMD.
+on `caddforge-core>=0.24.0`; Python imports and CLI commands still use `caddforge`.
 For the complete public toolbox, including user-facing extras, install
 `python -m pip install caddforge`. When migrating an existing environment, uninstall
 the former `caddforge` core distribution before installing renamed core and updated plugins.
 
 `caddforge-md` provides molecular dynamics workflows as plugins for CADDForge.
 
-The unreleased GUI workbench source requires coordinated core `>=0.23.1.dev0`
-and GUI `>=0.6.1.dev0` source builds. These are development compatibility floors,
-not published release claims.
+MD 0.15.0 requires `caddforge-core>=0.24.0`, `caddforge-descriptors>=0.12.0`
+and `caddforge-docking>=0.8.0`. Its GUI extra requires `caddforge-gui>=0.7.0`.
 
 ## Implemented Tools
 - [`fix-structure`](#tool-fix-structure)
@@ -303,7 +300,7 @@ tests skip with an explicit reason when no usable GPU platform exists.
 
 ### Workbench repair and optional preparation
 
-The coordinated, unreleased workbench source exposes **Fix Structure** as a standalone
+The workbench exposes **Fix Structure** as a standalone
 tool. Inputs selects the exact PDB; Method makes protein protonation/pH, independent
 terminal treatment and required OpenMM force fields explicit. Advanced controls keep
 the native normalization, membrane and validation policies available. Repair adds
@@ -333,7 +330,7 @@ Required missing, malformed or mismatched records fail preparation and retain re
 evidence. Publication verifies the persistent copies before exposing result paths.
 Standalone repairs without recognized protein do not fabricate protein records;
 automatic MD preparation still requires the pair and reports why it is unavailable.
-These artifact-contract checks are coordinated unreleased source changes.
+These artifact-contract checks are included in MD 0.15.0.
 
 Checkpoint or prebuilt Amber starts, existing chemistry records/mappings and conflicting
 hydrogen/custom-script settings disable automatic repair with an explanation. No
@@ -962,16 +959,16 @@ caddforge run md gamd --config examples/gamd/complex.yaml
 Install the `gamd` extra plus AmberTools. `production_ns` is required;
 `repeats` and `seed` control independent runs. See the [protocol, examples,
 restart contract and scientific qualification limits](examples/gamd/README.md).
-This feature targets unreleased MD 0.14.0 and core 0.23.0; released bundle pins
-are unchanged. The implementation tests do not establish target-system
-convergence or quantitative free-energy accuracy.
+GaMD is included in MD 0.15.0 and bundle 0.25.0 with core 0.24.0.
+Implementation tests do not establish target-system convergence or quantitative
+free-energy accuracy.
 
 
 ### GaMD workbench setup, monitoring and analysis
 
 The workbench exposes **GaMD** (`md/gamd`) and the independent **GaMD analysis**
-(`md/gamd-analysis`) tool. These are coordinated unreleased core/MD/GUI source
-changes; use matching controller and worker installations. Existing CLI/Python
+(`md/gamd-analysis`) tool. Use core 0.24.0, MD 0.15.0 and GUI 0.7.0 in matching
+controller and worker installations. Existing CLI/Python
 `md/gamd` configurations, including `mode: analyze`, remain supported.
 
 Choose Protein or Protein–ligand complex in Inputs. Complexes require an
@@ -1205,14 +1202,14 @@ For each run, artifacts are written under `runs/<date>/<job-id>/`:
     `output_dir` as pipeline-ready result paths
 - `stdout.log` / `stderr.log`: command and runtime logs
 
-Repeat jobs in the unreleased 0.14.0 source use core's shared execution graph.
+Repeat jobs in MD 0.15.0 use core's shared execution graph.
 Slurm submits all children and an explicit all-done finalizer; local execution
 uses one serial, optionally detached coordinator. Parent results are published
 without requiring a status query.
 
 ## Tool: `trajectory-analysis`
 
-This reusable tool is part of the coordinated **unreleased source changes**. It analyzes
+This tool analyzes
 explicit topology/trajectory pairs from plain MD or other compatible producers. It is
 available in the GUI catalog and through the CLI/Python API; it does not change a source
 simulation or its status. From a completed plain-MD result, choose **Analyze trajectory**
@@ -1309,7 +1306,7 @@ This workflow follows the OpenBPMD implementation from the Gervasiolab repositor
 - <https://github.com/Gervasiolab/OpenBPMD>
 
 
-### Unreleased coordinate and scoring correctness correction
+### Coordinate and scoring correctness correction
 
 The bundled implementation preserves continuous solute coordinates through
 minimization, equilibration and production. DCD output explicitly disables
@@ -1520,7 +1517,7 @@ metadynamics calls, providing earlier replica-local ETAs through both the GUI an
 cadence; `log_sync_interval_seconds` controls publication from scratch. Blocking
 equilibration and scoring remain explicitly indeterminate. Native CSV reporting,
 trajectory/bias output and dynamics calls are unchanged; older/custom scripts retain
-the existing CSV-based progress fallback. These coordinated source changes require
+the existing CSV-based progress fallback. These reporting capabilities require
 updated core and MD workers; they do not retrofit already running processes.
 
 Protein chemistry can be supplied explicitly with the paired `protein_states_path`
@@ -1805,6 +1802,11 @@ trailing `.gz`. CADDForge expands wrappers in runtime scratch before the MD work
 inputs and result formats keep their existing behavior.
 
 ## Tool: `inducia`
+
+Inherited worker reporting uses `progress_update_interval_seconds` (5 seconds),
+`heartbeat_interval_seconds` (30 seconds) and `log_sync_interval_seconds`
+(30 seconds). These settings remain separate from the method-specific `progress`
+mapping and are included in the complete configuration examples.
 
 GRAND accepts chemistry-only ligand templates. Inducia's known-binder template
 still requires a positioned 3D pose for PheSA, and OpenBPMD's authoritative ligand

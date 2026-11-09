@@ -21,7 +21,7 @@ Local modifications:
 License:
 - MIT License (see ../../../THIRD_PARTY_LICENSES/OpenBPMD-MIT.txt from repo root)
 
-Correctness changes in the coordinated unreleased CADDForge source:
+Correctness changes in CADDForge MD 0.15.0:
 - Equilibration exports and DCD reporting preserve continuous engine positions;
   the discarded MDTraj imaging call and destructive DCD rewrite were removed.
 - CV reference coordinates and solute/site connectivity are validated before

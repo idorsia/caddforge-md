@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling", "hatch-vcs"]
+requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
@@ -8,9 +8,9 @@ description = "Molecular dynamics workflows for the CADDForge toolbox."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-  "caddforge-core>=0.23.1.dev0",
-  "caddforge-descriptors>=0.8.0",
-  "caddforge-docking>=0.3.0",
+  "caddforge-core>=0.24.0",
+  "caddforge-descriptors>=0.12.0",
+  "caddforge-docking>=0.8.0",
   "matplotlib>=3.10.8",
   "mdanalysis>=2.9.0",
   "mdtraj>=1.10.3",
@@ -18,7 +18,7 @@ dependencies = [
   "rdkit>=2022.9.5",
   "scikit-learn>=1.1.0",
 ]
-dynamic = ["version"]
+version = "0.15.0"
 authors = [
   { name = "Manuel Sellner", email = "manuel.sellner@idorsia.com" },
   { name = "Christoph Sager", email = "christoph.sager@idorsia.com" },
@@ -55,16 +55,13 @@ test = [
   "tomli>=2; python_version < '3.11'",
 ]
 gui = [
-  "caddforge-gui>=0.6.1.dev0",
+  "caddforge-gui>=0.7.0",
   "fastapi>=0.110",
   "python-multipart>=0.0.21",
 ]
 
 [tool.hatch.metadata]
 allow-direct-references = true
-
-[tool.hatch.version]
-source = "vcs"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cadd_md"]
