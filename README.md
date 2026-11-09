@@ -1256,6 +1256,10 @@ PDB/mmCIF topologies cannot establish authoritative periodic connectivity; provi
 bonded topology for periodic reconstruction. Matching atom counts alone cannot prove
 that independently supplied topology/trajectory files have the same atom order.
 
+Periodic reconstruction uses an ordered spanning forest of the recorded topology bonds
+and supports MDTraj 1.10.3 on Python 3.10 as well as newer supported versions.
+Connectivity and explicit fit anchors are retained; missing bonds remain an error.
+
 Selections use MDTraj syntax. By default, all selected saved frames contribute: there
 is **no automatic equilibration discard**. The range uses zero-based source indices,
 an exclusive stop and a stride in saved frames. Replicas and restart segments remain

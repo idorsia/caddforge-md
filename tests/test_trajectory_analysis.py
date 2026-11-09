@@ -115,6 +115,37 @@ def test_periodic_reconstruction_requires_connectivity_and_handles_triclinic(tmp
         _prepare_frame(trajectory, np.arange(4), True)
 
 
+@pytest.mark.parametrize("triclinic", [False, True])
+def test_reconstruction_uses_cached_declared_bonds_without_private_mdtraj_api(monkeypatch, triclinic):
+    topology = md.Topology()
+    residue = topology.add_residue("LIG", topology.add_chain())
+    for index in range(9):
+        topology.add_atom(f"C{index}", md.element.carbon, residue)
+    bonds = [(4, 1), (5, 4), (1, 3), (3, 0), (0, 2), (2, 1), (6, 7)]
+    for first, second in bonds:
+        topology.add_bond(topology.atom(first), topology.atom(second))
+    # Deliberately shuffled branches, a cycle, another molecule and an isolated atom.
+    xyz = np.array([[0, 0, 0], [.2, .1, 0], [.1, .1, 0], [.2, 0, 0],
+                    [.3, .1, 0], [.4, .1, 0], [.6, .2, 0], [.7, .2, 0], [.8, .3, 0]])
+    box = np.array([[2, 0, 0], [.3, 2, 0], [.2, .1, 2]]) if triclinic else np.eye(3) * 2
+    shifts = np.random.default_rng(12).integers(-3, 4, (9, 3)) @ box
+    frame = md.Trajectory((xyz + shifts)[None], topology)
+    frame.unitcell_vectors = box[None]
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Periodic reconstruction must not require private MDTraj APIs")
+
+    monkeypatch.setattr(md.Trajectory, "_sort_bonds", forbidden, raising=False)
+    plan = {}
+    _prepare_frame(frame, np.arange(6), True, plan)
+    cached_bonds = plan["sorted_bonds"]
+    _prepare_frame(frame, np.arange(6), True, plan)
+    assert plan["sorted_bonds"] is cached_bonds
+    for first, second in bonds:
+        np.testing.assert_allclose(frame.xyz[0, second] - frame.xyz[0, first],
+                                   xyz[second] - xyz[first], atol=2e-6, rtol=0)
+
+
 def test_preview_budget_does_not_change_analysis_stride(tmp_path):
     source, _ = source_fixture(tmp_path)
     result = analyze_source(

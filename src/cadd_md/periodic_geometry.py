@@ -22,6 +22,34 @@ class ImageContact:
     image: tuple[int, int, int]
 
 
+def bond_spanning_forest(
+    atom_count: int, bonds: Iterable[tuple[int, int]]
+) -> tuple[list[int], list[tuple[int, int]]]:
+    """Order declared bonds so each child follows an already visited parent."""
+    adjacent: list[list[int]] = [[] for _ in range(atom_count)]
+    for first, second in bonds:
+        if min(first, second) < 0 or max(first, second) >= atom_count:
+            raise ValueError("Periodic connectivity contains an invalid bond index")
+        adjacent[first].append(second)
+        adjacent[second].append(first)
+    roots: list[int] = []
+    tree: list[tuple[int, int]] = []
+    visited: set[int] = set()
+    for root in range(atom_count):
+        if root in visited:
+            continue
+        roots.append(root)
+        visited.add(root)
+        pending = [root]
+        for parent in pending:
+            for child in adjacent[parent]:
+                if child not in visited:
+                    visited.add(child)
+                    pending.append(child)
+                    tree.append((parent, child))
+    return roots, tree
+
+
 class PeriodicAssembly:
     """Cache explicit connectivity for an image-invariant orthorhombic view.
 
@@ -70,25 +98,7 @@ class PeriodicAssembly:
         ]
         # Stable traversal handles bonds that cross a boundary, including
         # unselected atoms connecting selected sites in the same molecule.
-        adjacent: list[list[int]] = [[] for _ in self.atoms]
-        for i, j in self._edges:
-            adjacent[i].append(j)
-            adjacent[j].append(i)
-        self._roots: list[int] = []
-        self._tree: list[tuple[int, int]] = []
-        visited: set[int] = set()
-        for root in range(len(self.atoms)):
-            if root in visited:
-                continue
-            self._roots.append(root)
-            visited.add(root)
-            pending = [root]
-            for parent in pending:
-                for child in adjacent[parent]:
-                    if child not in visited:
-                        visited.add(child)
-                        pending.append(child)
-                        self._tree.append((parent, child))
+        self._roots, self._tree = bond_spanning_forest(len(self.atoms), self._edges)
 
     @staticmethod
     def _wrap(xyz: np.ndarray, lengths: np.ndarray) -> np.ndarray:

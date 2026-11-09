@@ -12,6 +12,7 @@ from typing import Any
 from caddforge.core.filesystem import atomic_write_json, copy_verified, file_sha256
 from caddforge.core.reporting import current_reporter
 
+from cadd_md.periodic_geometry import bond_spanning_forest
 from cadd_md.trajectory_metadata import atom_identity, load_topology
 
 from .config import TrajectoryAnalysisConfig, TrajectorySource
@@ -72,12 +73,15 @@ def _prepare_frame(
             raise ValueError(
                 "Fit atoms have incomplete connectivity; supply an authoritative bonded topology"
             )
-        # Reuse MDTraj's own spanning-tree ordering once per source, not once
-        # per saved frame. No inferred bonds or anchor heuristics are involved.
+        # Cache the shared explicit-bond traversal once per source. Older
+        # supported MDTraj releases do not expose Trajectory._sort_bonds.
+        _, tree = bond_spanning_forest(
+            topology.n_atoms, ((a.index, b.index) for a, b in topology.bonds)
+        )
         plan.update(
             anchor_molecules=anchors,
             other_molecules=[m for m in molecules if m not in anchors],
-            sorted_bonds=frame._sort_bonds(),
+            sorted_bonds=np.asarray(tree, dtype=np.int32).reshape(-1, 2),
         )
     frame.image_molecules(inplace=True, **plan)
     return frame
