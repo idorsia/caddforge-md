@@ -1,4 +1,7 @@
 #!/usr/bin/env python
+# CADDForge adaptation; upstream authorship is retained below.
+# Modifications: vendor/NOTICE. Copyright (c) 2022 dlukauskis.
+# MIT terms: packaged THIRD_PARTY_LICENSES/OpenBPMD-MIT.txt.
 descriptn = \
     """
     OpenBPMD - an open source implementation of Binding Pose Metadynamics
@@ -27,6 +30,7 @@ except:
     from openmm.app.metadynamics import *
 
 # The rest
+import json
 import argparse
 import numpy as np
 import MDAnalysis as mda
@@ -37,6 +41,8 @@ import parmed as pmd
 import glob
 import os
 from pathlib import Path
+from cadd_md.openbpmd.scoring import (POLICY, selections, validate_start, score,
+    commit_replica, verify_replica, aggregate)
 from cadd_md.provenance import software_provenance
 from cadd_md.structure_contract import write_record, sha256_file
 
@@ -127,34 +133,25 @@ def _run_protocol(args):
         if not os.path.isdir(rep_dir):
             os.mkdir(rep_dir)
 
-        if os.path.isfile(os.path.join(rep_dir,'bpm_results.csv')):
+        if os.path.isfile(os.path.join(rep_dir, 'scoring_manifest.json')):
+            verify_replica(Path(rep_dir))
             continue
-        
-        produce(args.output, idx, args.lig_resname, eq_pdb, parm, args.parameters,
-                args.structure, args.hill_height, args.deposit_interval_ps, _telemetry=telemetry)
-                
-        trj_name = os.path.join(rep_dir,'trj.dcd')
-                
-        PoseScoreArr = get_pose_score(parm.topology, trj_name, args.lig_resname)
-
-        ContactScoreArr = get_contact_score(parm.topology, trj_name, args.lig_resname)
-
-        # Calculate the CompScore at every frame
-        CompScoreArr = np.zeros(len(ContactScoreArr))
-        for index in range(ContactScoreArr.shape[0]):
-            ContactScore, PoseScore = ContactScoreArr[index], PoseScoreArr[index]
-            CompScore = PoseScore - 5 * ContactScore
-            CompScoreArr[index] = CompScore
-
-        Scores = np.stack((CompScoreArr, PoseScoreArr, ContactScoreArr), axis=-1)
-
+        cv_indices = produce(args.output, idx, args.lig_resname, eq_pdb, parm,
+            args.parameters, args.structure, args.hill_height,
+            args.deposit_interval_ps, _telemetry=telemetry)
+        reference, _ = read_coordinates(eq_pdb, parm.topology)
+        Scores, scoring_record = score(parm.topology, Path(rep_dir) / 'trj.dcd',
+            args.lig_resname, reference=np.asarray(reference.value_in_unit(nanometer)),
+            cv_indices=cv_indices, interval=TRAJECTORY_INTERVAL, steps=PRODUCTION_STEPS)
+        scoring_record['reference_sha256'] = sha256_file(Path(eq_pdb))
         # Save a DataFrame to CSV
         df = pd.DataFrame(Scores, columns=['CompScore', 'PoseScore',
                                            'ContactScore'])
         df.to_csv(os.path.join(rep_dir,'bpm_results.csv'), index=False)
+        commit_replica(Path(rep_dir), scoring_record)
                 
     telemetry.stage("analysis")
-    collect_results(args.output, args.output)
+    collect_results(args.output, args.output, args.nreps)
 
     return None
     
@@ -163,7 +160,30 @@ def main(args):
     """Record the executed protocol and retain failure evidence with its outputs."""
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
+    fingerprint = {
+        'policy': POLICY, 'parameters': sha256_file(Path(args.parameters)),
+        'coordinates': sha256_file(Path(args.structure)), 'ligand': args.lig_resname,
+        'nreps': args.nreps, 'hill_height': args.hill_height,
+        'deposit_interval_ps': args.deposit_interval_ps,
+        'counts': [EQUILIBRATION_STEPS, PRODUCTION_STEPS, TRAJECTORY_INTERVAL],
+        'sources': {name: sha256_file(Path(name)) for name in
+                    (__file__, str(Path(__file__).parents[1] / 'scoring.py'),
+                     str(Path(__file__).parents[1] / 'runtime_coordinates.py'))},
+    }
+    if any(output.iterdir()):
+        previous_path = output / 'runtime_summary.json'
+        previous = json.loads(previous_path.read_text()) if previous_path.exists() else {}
+        if previous.get('status') != 'completed' or previous.get('fingerprint') != fingerprint:
+            raise ValueError('Existing OpenBPMD outputs are partial or incompatible; start a new run')
+        for name, checksum in previous['output_sha256'].items():
+            if sha256_file(output / name) != checksum:
+                raise ValueError('OpenBPMD runtime reference checksum mismatch')
+        for idx in range(args.nreps):
+            verify_replica(output / f'rep_{idx}')
     summary = {
+        'fingerprint': fingerprint,
+        'policy': POLICY,
+        'scientific_validation': 'pending',
         "schema_version": 1,
         "scientific_preparation_policy_version": 1,
         "status": "running",
@@ -171,7 +191,7 @@ def main(args):
         "equilibration_steps": EQUILIBRATION_STEPS,
         "production_steps": PRODUCTION_STEPS,
         "trajectory_interval_steps": TRAJECTORY_INTERVAL,
-        "software": software_provenance([Path(__file__), Path(__file__).parents[1] / "runtime_coordinates.py"]),
+        "software": software_provenance([Path(__file__), Path(__file__).parents[1] / "runtime_coordinates.py", Path(__file__).parents[1] / "scoring.py"]),
     }
     try:
         summary["input_sha256"] = {
@@ -184,88 +204,29 @@ def main(args):
             for name in ("minimized_system.npz", "equil_system.npz")
         }
         summary["status"] = "completed"
+        summary["scientific_validation"] = "verified"
     except Exception as error:
-        summary.update(status="failed", error=f"{type(error).__name__}: {error}")
+        summary.update(status="failed", scientific_validation="failed", error=f"{type(error).__name__}: {error}")
         raise
     finally:
         write_record(output / "runtime_summary.json", summary)
 
 
+def _committed_scores(trajectory_file):
+    """Read only checksum-bound scores; arbitrary trajectory rescoring is unsupported."""
+    directory = Path(trajectory_file).parent
+    verify_replica(directory)
+    return pd.read_csv(directory / 'bpm_results.csv')
+
+
 def get_contact_score(structure_file, trajectory_file, lig_resname):
-    """A function the gets the ContactScore from an OpenBPMD trajectory.
-
-    Parameters
-    ----------
-    structure_file : str
-        The parameter topology (OpenMM Topology or a supported topology file).
-    trajectory_file : str
-        The name of the OpenBPMD trajectory file.
-    lig_resname : str
-        Residue name of the ligand that was biased.
-
-    Returns
-    -------
-    contact_scores : np.array 
-        ContactScore for every frame of the trajectory.
-    """
-    u = mda.Universe(structure_file, trajectory_file)
-
-    sel_donor = f"resname {lig_resname} and not name *H*"
-    sel_acceptor = f"protein and not name H* and \
-                     around 5 resname {lig_resname}"
-
-    # reference groups (first frame of the trajectory, but you could also use
-    # a separate PDB, eg crystal structure)
-    a_donors = u.select_atoms(sel_donor)
-    a_acceptors = u.select_atoms(sel_acceptor)
-
-    cont_analysis = contacts.Contacts(u, select=(sel_donor, sel_acceptor),
-                                      refgroup=(a_donors, a_acceptors),
-                                      radius=3.5)
-
-    cont_analysis.run()
-    # print number of average contacts in the first ns
-    # NOTE - hard coded number of frames (100 per traj)
-    frame_idx_first_ns = int(len(cont_analysis.timeseries)/10)
-    first_ns_mean = np.mean(cont_analysis.timeseries[1:frame_idx_first_ns, 1])
-    if first_ns_mean == 0:
-        normed_contacts = cont_analysis.timeseries[1:, 1]
-    else:
-        normed_contacts = cont_analysis.timeseries[1:, 1]/first_ns_mean
-    contact_scores = np.where(normed_contacts > 1, 1, normed_contacts)
-
-    return contact_scores
+    """Return committed native ContactScore."""
+    return _committed_scores(trajectory_file)['ContactScore'].to_numpy()
 
 
 def get_pose_score(structure_file, trajectory_file, lig_resname):
-    """A function the gets the PoseScore (ligand RMSD) from an OpenBPMD
-    trajectory.
-
-    Parameters
-    ----------
-    'structure_file : str
-        The parameter topology (OpenMM Topology or a supported topology file).
-    trajectory_file : str
-        The name of the OpenBPMD trajectory file.
-    lig_resname : str
-        Residue name of the ligand that was biased.
-
-    Returns
-    -------
-    pose_scores : np.array 
-        PoseScore for every frame of the trajectory.
-    """
-    # Load a MDA universe with the trajectory
-    u = mda.Universe(structure_file, trajectory_file)
-    # Align each frame using the backbone as reference
-    # Calculate the RMSD of ligand heavy atoms
-    r = rms.RMSD(u, select='backbone',
-                 groupselections=[f'resname {lig_resname} and not name H*'],
-                 ref_frame=0).run()
-    # Get the PoseScores as np.array
-    pose_scores = r.rmsd[1:, -1]
-
-    return pose_scores
+    """Return committed PoseScore."""
+    return _committed_scores(trajectory_file)['PoseScore'].to_numpy()
 
 
 def minimize(parm, input_positions, out_dir, min_file_name):
@@ -392,7 +353,7 @@ def equilibrate(min_pdb, parm, out_dir, eq_file_name):
     sim.context.setPeriodicBoxVectors(*box_vectors)
     integrator.step(EQUILIBRATION_STEPS)  # run 500 ps of equilibration
     all_positions = sim.context.getState(
-        getPositions=True, enforcePeriodicBox=True).getPositions()
+        getPositions=True, enforcePeriodicBox=False).getPositions()
     # we don't want to write the dummy atoms, so we only
     # write the positions of atoms up to the first dummy atom index
     relevant_positions = all_positions[:parm.topology.getNumAtoms()]
@@ -441,22 +402,18 @@ def produce(out_dir, idx, lig_resname, eq_pdb, parm, parm_file,
     # Get the anchor atoms by ...
     universe = coordinate_universe(eq_pdb, parm.topology)
     # ... finding the protein's COM ...
-    prot_com = universe.select_atoms('protein').center_of_mass()
-    x, y, z = prot_com[0], prot_com[1], prot_com[2]
-    # ... and taking the heavy backbone atoms within 10A of the COM
-    sel_str = f'point {x} {y} {z} 10 and backbone and not name H*'
-    anchor_atoms = universe.select_atoms(sel_str)
-    if len(anchor_atoms) == 0:
-        raise ValueError('No Calpha atoms found within 10 ang of the center of mass of the protein. \
-                Check your input files.')
-    anchor_atom_idx = anchor_atoms.indices.tolist()
-
-    # Get indices of ligand heavy atoms
-    lig = universe.select_atoms(f'resname {lig_resname} and not name H*')
-    if len(lig) == 0:
-        raise ValueError(f"Ligand with resname '{lig_resname}' not found.")
-
-    lig_ha_idx = lig.indices.tolist()
+    groups = selections(parm.topology, lig_resname)
+    input_positions, box_vectors = read_coordinates(eq_pdb, parm.topology)
+    xyz = np.asarray(input_positions.value_in_unit(nanometer))
+    box = np.asarray(box_vectors.value_in_unit(nanometer))
+    validate_start(parm.topology, xyz, box, groups)
+    prot_com = universe.atoms[groups['protein']].center_of_mass() / 10
+    anchor_atom_idx = [i for i in groups['backbone']
+                       if np.linalg.norm(xyz[i] - prot_com) <= 1.0]
+    if len(anchor_atom_idx) < 3 or np.linalg.matrix_rank(
+            xyz[anchor_atom_idx] - xyz[anchor_atom_idx].mean(0), tol=1e-6) < 2:
+        raise ValueError('CV anchors require independent backbone geometry within 10 angstrom of protein COM')
+    lig_ha_idx = groups['ligand_heavy']
 
     # Set up the system to run metadynamics
     system = parm.createSystem(
@@ -532,7 +489,7 @@ def produce(out_dir, idx, lig_resname, eq_pdb, parm, parm_file,
 
     steps = PRODUCTION_STEPS
 
-    simulation.reporters.append(DCDReporter(trj_name, TRAJECTORY_INTERVAL))  # every 100 ps
+    simulation.reporters.append(DCDReporter(trj_name, TRAJECTORY_INTERVAL, enforcePeriodicBox=False))  # every 100 ps
     simulation.reporters.append(StateDataReporter(
                                 os.path.join(write_dir,'sim_log.csv'), 250000,
                                 step=True, temperature=True, progress=True,
@@ -556,65 +513,19 @@ def produce(out_dir, idx, lig_resname, eq_pdb, parm, parm_file,
 
     if _telemetry is not None:
         _telemetry.stage("postprocessing", idx)
-    # center everything using MDTraj, to fix any PBC imaging issues
-    # mdtraj can't use GMX TOP, so we have to specify the GRO file instead
-    if coords_file.endswith('.gro'):
-        mdtraj_top = coords_file
-    else:
-        mdtraj_top = parm_file
-    mdu = md.load(trj_name, top=mdtraj_top)
-    mdu.image_molecules()
-    mdu.save(trj_name)
-
-    return None
+    # Keep continuous engine coordinates: never re-image or overwrite the DCD.
+    return alignment_indices
 
 
-def collect_results(in_dir, out_dir):
-    """A function that collects the time-resolved BPM results,
-    takes the scores from last 2 ns of the simulation, averages them
-    and writes that average as the final score for a given pose.
-
-    Writes a 'results.csv' file in 'out_dir' directory.
-    
-    Parameters
-    ----------
-    in_dir : str
-        Directory with 'rep_*' directories.
-    out_dir : str
-        Directory where the 'results.csv' file will be written
-    """
-    compList = []
-    contactList = []
-    poseList = []
-    # find how many repeats have been run
-    glob_str = os.path.join(in_dir,'rep_*')
-    nreps = len(glob.glob(glob_str))
-    for idx in range(0, nreps):
-        f = os.path.join(in_dir,f'rep_{idx}','bpm_results.csv')
-        df = pd.read_csv(f)
-        # Since we only want last 2 ns, get the index of
-        # the last 20% of the data points
-        last_2ns_idx = round(len(df['CompScore'].values)/5)  # round up
-        compList.append(df['CompScore'].values[-last_2ns_idx:])
-        contactList.append(df['ContactScore'].values[-last_2ns_idx:])
-        poseList.append(df['PoseScore'].values[-last_2ns_idx:])
-
-    # Get the means of the last 2 ns
-    meanCompScore = np.mean(compList)
-    meanPoseScore = np.mean(poseList)
-    meanContact = np.mean(contactList)
-    # Get the standard deviation of the final 2 ns
-    meanCompScore_std = np.std(compList)
-    meanPoseScore_std = np.std(poseList)
-    meanContact_std = np.std(contactList)
-    # Format it the Pandas way
-    d = {'CompScore': [meanCompScore], 'CompScoreSD': [meanCompScore_std],
-         'PoseScore': [meanPoseScore], 'PoseScoreSD': [meanPoseScore_std],
-         'ContactScore': [meanContact], 'ContactScoreSD': [meanContact_std]}
-
-    results_df = pd.DataFrame(data=d)
-    results_df = results_df.round(3)
-    results_df.to_csv(os.path.join(out_dir,'results.csv'), index=False)
+def collect_results(in_dir, out_dir, nreps):
+    """Aggregate complete, checksum-verified native replicas."""
+    rows = []
+    for idx in range(nreps):
+        directory = Path(in_dir) / f'rep_{idx}'
+        verify_replica(directory)
+        rows.append(pd.read_csv(directory / 'bpm_results.csv')[
+            ['CompScore', 'PoseScore', 'ContactScore']].to_numpy())
+    pd.DataFrame([aggregate(rows)]).round(3).to_csv(Path(out_dir) / 'results.csv', index=False)
 
 
 if __name__ == "__main__":

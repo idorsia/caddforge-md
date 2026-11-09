@@ -22,6 +22,7 @@ def _write(path: Path, text: str = "x") -> Path:
 
 
 def _config(**kwargs) -> OpenBPMDConfig:
+    kwargs.setdefault("nreps", 1)
     """Supply explicit chemistry for orchestration tests with mocked preparation."""
     if kwargs.get("complex_pdb_path") is not None and kwargs.get("ligand_path") is None:
         from test_openbpmd_ligand_contract import generated_ligand

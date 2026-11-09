@@ -326,6 +326,7 @@ class OpenBPMDWorkflow(Workflow):
                 "hill_height": self.config.hill_height,
                 "deposit_interval_ps": self.config.deposit_interval_ps,
                 "analysis": analysis_payload,
+                "scientific_validation": analysis_payload.get("scientific_validation", "unverified"),
             }
             results_json = results_dir / "results.json"
             results_json.write_text(json.dumps(summary, indent=2), encoding="utf-8")
@@ -350,7 +351,7 @@ class OpenBPMDWorkflow(Workflow):
                     "stderr_log": stderr_path,
                     "progress_snapshot": progress_path,
                 },
-                extra={"analysis": analysis_payload},
+                extra={"analysis": analysis_payload, "scientific_validation": analysis_payload.get("scientific_validation", "unverified")},
             )
         except Exception as exc:
             logger.exception("OpenBPMD workflow failed for job %s", job.id)
@@ -544,6 +545,16 @@ class OpenBPMDWorkflow(Workflow):
                 output_dir=output_dir,
             )
 
+        if self.config.openbpmd_script_path is None:
+            from .scoring import POLICY, verify_replica
+            runtime = json.loads((output_dir / 'runtime_summary.json').read_text())
+            if runtime.get('policy') != POLICY or runtime.get('status') != 'completed':
+                raise ValueError('Bundled OpenBPMD did not publish a verified runtime contract')
+            for idx in range(self.config.nreps):
+                verify_replica(output_dir / f'rep_{idx}')
+        else:
+            logger.warning('Custom OpenBPMD script: scientific results are unverified')
+
     def _resolve_python_executable(self, context: RuntimeContext | None = None) -> str:
         context = context or context_from_job(
             Job(id="openbpmd-runtime", tool_name=self.tool_name, run_directory=Path.cwd())
@@ -603,10 +614,29 @@ class OpenBPMDWorkflow(Workflow):
         if not comp_rows:
             raise RuntimeError("No bpm_results.csv data found for averaged analysis.")
 
-        n_frames = min(len(x) for x in comp_rows)
-        comp_rows = [x[:n_frames] for x in comp_rows]
-        pose_rows = [x[:n_frames] for x in pose_rows]
-        contact_rows = [x[:n_frames] for x in contact_rows]
+        from .scoring import aggregate, verify_replica, POLICY
+        import numpy as np
+
+        if len(comp_rows) != self.config.nreps or len({len(r) for r in comp_rows}) != 1:
+            raise ValueError("OpenBPMD requires all replicas with identical frame counts")
+        n_frames = len(comp_rows[0])
+        scientific_validation = 'unverified'
+        physical_times = None
+        runtime_path = output_dir / 'runtime_summary.json'
+        runtime = json.loads(runtime_path.read_text()) if runtime_path.exists() else {}
+        if self.config.openbpmd_script_path is None and runtime.get('policy') == POLICY:
+            if runtime.get('status') != 'completed':
+                raise ValueError('Bundled OpenBPMD runtime is incomplete')
+            manifests = [verify_replica(p) for p in rep_dirs]
+            mappings = [m['frame_steps'] for m in manifests]
+            timesteps = [m['timestep_ps'] for m in manifests]
+            if any(m != mappings[0] for m in mappings) or len(mappings[0]) != n_frames or len(set(timesteps)) != 1:
+                raise ValueError('OpenBPMD replicas have incompatible engine timelines')
+            physical_times = [v * timesteps[0] / 1000 for v in mappings[0]]
+            scientific_validation = 'verified'
+        else:
+            logger.warning('OpenBPMD custom or missing producer contract: scientific_validation=unverified')
+        pooled = aggregate([np.column_stack(row) for row in zip(comp_rows, pose_rows, contact_rows)])
 
         timeseries_path = analysis_dir / "multi_rep_timeseries.csv"
         with timeseries_path.open("w", encoding="utf-8", newline="") as handle:
@@ -632,7 +662,7 @@ class OpenBPMDWorkflow(Workflow):
                 writer.writerow(
                     {
                         "frame": frame,
-                        "time_ns": round((frame + 1) * time_step, 6),
+                        "time_ns": round(physical_times[frame], 6) if physical_times is not None else round((frame + 1) * time_step, 6),
                         "CompScoreMean": mean(comp_vals),
                         "CompScoreSD": pstdev(comp_vals),
                         "PoseScoreMean": mean(pose_vals),
@@ -642,19 +672,11 @@ class OpenBPMDWorkflow(Workflow):
                     }
                 )
 
-        last_idx = max(1, round(n_frames / 5))
-        comp_tail = [value for row in comp_rows for value in row[-last_idx:]]
-        pose_tail = [value for row in pose_rows for value in row[-last_idx:]]
-        contact_tail = [value for row in contact_rows for value in row[-last_idx:]]
         summary = {
-            "CompScore": mean(comp_tail),
-            "CompScoreSD": pstdev(comp_tail),
-            "PoseScore": mean(pose_tail),
-            "PoseScoreSD": pstdev(pose_tail),
-            "ContactScore": mean(contact_tail),
-            "ContactScoreSD": pstdev(contact_tail),
+            **pooled,
             "replicas_detected": len(comp_rows),
             "frames_per_replica": n_frames,
+            "scientific_validation": scientific_validation,
         }
         summary_path = analysis_dir / "results.csv"
         with summary_path.open("w", encoding="utf-8", newline="") as handle:

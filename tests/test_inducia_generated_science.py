@@ -52,7 +52,11 @@ def test_generated_grand_pocket_openbpmd_parent(
     from cadd_md.protein_states import PROTEIN_NAMES
 
     try:
-        Platform.getPlatformByName("CUDA")
+        from openmm import Context, System, VerletIntegrator
+        probe_system = System()
+        probe_system.addParticle(1)
+        probe = Context(probe_system, VerletIntegrator(.001), Platform.getPlatformByName("CUDA"))
+        del probe
     except Exception:
         pytest.skip("Native OpenBPMD requires CUDA")
     complex_file, ligand_file, _ = generated_input(tmp_path, contacting=True)
@@ -248,6 +252,10 @@ def test_generated_grand_pocket_openbpmd_parent(
     assert np.isfinite(amber.coordinates).all() and np.all(amber.box[:3] > 0)
     runtime = json.loads((bpmd_results / "output/runtime_summary.json").read_text())
     assert runtime["status"] == "completed"
+    assert runtime["scientific_validation"] == "verified"
+    scoring = json.loads((bpmd_results / "output/rep_0/scoring_manifest.json").read_text())
+    assert scoring["max_cv_error_nm"] < 2e-4
+    assert scoring["cv_checked_steps"] == [500, 1000, 1500, 2000]
     for report in (
         summary,
         runtime,

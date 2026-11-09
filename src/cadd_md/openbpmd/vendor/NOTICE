@@ -20,3 +20,24 @@ Local modifications:
 
 License:
 - MIT License (see ../../../THIRD_PARTY_LICENSES/OpenBPMD-MIT.txt from repo root)
+
+Correctness changes in the coordinated unreleased CADDForge source:
+- Equilibration exports and DCD reporting preserve continuous engine positions;
+  the discarded MDTraj imaging call and destructive DCD rewrite were removed.
+- CV reference coordinates and solute/site connectivity are validated before
+  production. The native joint ligand/anchor RMSD CV and zero-strength periodic
+  centroid bond are retained; no per-step re-imaging or new forces are introduced.
+- Element-based heavy-atom selections include names such as CH1/NH1 and shared
+  protein-state recognition. Backbone fitting retains N/CA/C/O.
+- cadd_md.openbpmd.scoring implements the native contact reference-distance rule,
+  early-window normalization, first-frame exclusion, final-fifth aggregation and
+  pooled population SD. It checks exact-frame engine CV agreement and writes
+  checksum-bound completion records; incomplete/legacy caches are rejected.
+- Runtime provenance records policy, source hashes, exact selections, frame steps,
+  reference checksums, units and validation diagnostics. Custom overrides are
+  explicitly unverified. No existing results are automatically rescored.
+These are local modifications, not an upstream release. The original vendoring
+revision was not recorded; no upstream commit identity is asserted. Upstream
+comparison source: https://github.com/Gervasiolab/OpenBPMD/blob/main/openbpmd.py
+The original MIT copyright, permission and disclaimer remain in the packaged
+THIRD_PARTY_LICENSES/OpenBPMD-MIT.txt. Upstream authorship/version are retained.
