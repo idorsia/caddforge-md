@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from caddforge.core import ArtifactKind, InputPort, OutputPort, SplitContract, ToolPlugin
+from caddforge.core import ArtifactKind, InputCompressionPolicy, InputPort, OutputPort, SplitContract, ToolPlugin
 
 from .center_and_align.workflow import CenterAndAlignConfig, CenterAndAlignWorkflow
+from .cluster_complexes import ClusterComplexesConfig, ClusterComplexesWorkflow
 from .cluster_representative.workflow import ClusterRepresentativeConfig, ClusterRepresentativeWorkflow
 from .extract_frames.workflow import ExtractFramesConfig, ExtractFramesWorkflow
 from .grand.workflow import GrandConfig, GrandWorkflow
@@ -315,6 +316,41 @@ class ClusterRepresentativeTool(ToolPlugin):
                    path_collection_column="protein_structure", required=False),
         OutputPort("ligands", ArtifactKind.POSE_COLLECTION, "representatives_csv",
                    path_collection_column="ligand_sdf", required=False),
+    )
+
+
+class ClusterComplexesTool(ToolPlugin):
+    """Joint receptor-ligand clustering of pose manifests from any producer."""
+
+    section = "md"
+    name = "cluster-complexes"
+    config_cls = ClusterComplexesConfig
+    workflow_cls = ClusterComplexesWorkflow
+    input_ports = (
+        InputPort(
+            "pose_manifest",
+            ArtifactKind.POSE_MANIFEST,
+            "pose_manifest_paths",
+            description="Pose manifest(s) with pose_file, source_record_index and receptor_file.",
+            # Relative paths resolve against the manifest's own directory, so the
+            # manifest must be read in place (gzip is handled by the tool).
+            compression=InputCompressionPolicy.NATIVE,
+        ),
+    )
+    output_ports = (
+        OutputPort("representatives", ArtifactKind.POSE_MANIFEST, "representatives_manifest"),
+        OutputPort("membership", ArtifactKind.TABULAR_SCORES, "membership"),
+        OutputPort("clusters", ArtifactKind.TABULAR_SCORES, "clusters"),
+        OutputPort("pockets", ArtifactKind.FILE, "pockets"),
+        OutputPort("pairwise_metrics", ArtifactKind.FILE, "pairwise_metrics", required=False),
+        OutputPort("result_record", ArtifactKind.FILE, "result_record"),
+        OutputPort("complexes", ArtifactKind.COMPLEX_STRUCTURE, "representatives_manifest",
+                   path_collection_column="complex_file", required=False),
+        OutputPort("proteins", ArtifactKind.PROTEIN_STRUCTURE, "representatives_manifest",
+                   path_collection_column="receptor_file"),
+        OutputPort("ligands", ArtifactKind.POSE_COLLECTION, "representatives_manifest",
+                   path_collection_column="pose_file"),
+        OutputPort("output_dir", ArtifactKind.DIRECTORY, "output_dir"),
     )
 
 

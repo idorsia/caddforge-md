@@ -11,12 +11,14 @@ dependencies = [
   "caddforge-core>=0.24.0",
   "caddforge-descriptors>=0.12.0",
   "caddforge-docking>=0.8.0",
+  "gemmi==0.7.5",
   "matplotlib>=3.10.8",
   "mdanalysis>=2.9.0",
   "mdtraj>=1.10.3",
   "parmed>=4.3.0",
   "rdkit>=2022.9.5",
   "scikit-learn>=1.1.0",
+  "scipy>=1.11",
 ]
 version = "0.15.0"
 authors = [
@@ -33,6 +35,7 @@ md-fix-structure = "cadd_md.tool:FixStructureTool"
 md-center-and-align = "cadd_md.tool:CenterAndAlignTool"
 md-extract-frames = "cadd_md.tool:ExtractFramesTool"
 md-cluster-representative = "cadd_md.tool:ClusterRepresentativeTool"
+md-cluster-complexes = "cadd_md.tool:ClusterComplexesTool"
 md-grand = "cadd_md.tool:GrandTool"
 md-inducia = "cadd_md.tool:InduciaTool"
 md-minimize = "cadd_md.tool:MinimizeTool"
