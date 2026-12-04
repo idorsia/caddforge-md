@@ -666,3 +666,77 @@ def test_cli_run_writes_canonical_result(monkeypatch, make_config, campaign, tmp
     job = Job.from_metadata_dict(json.loads((config.run_directory / "metadata.json").read_text()))
     loaded = load_result_for_job(job)
     assert loaded is not None and loaded.metrics["clusters"] == 1
+
+
+# ---------------------------------------------------------------------- review fixes
+def test_record_index_is_required_and_never_assumed(make_config, campaign):
+    campaign.add("p1")
+    campaign.add("p2", source_record_index="")
+    campaign.add("rejected", source_record_index="", qc_class="fatal")
+    with pytest.raises(ValueError, match="empty source_record_index for pose 'p2'"):
+        run(make_config(campaign.manifest()))
+    campaign.rows = [row for row in campaign.rows if row["pose_id"] != "p2"]
+    _, result = run(make_config(campaign.manifest()))
+    assert result.status == JobStatus.COMPLETED, result.metrics  # rejected rows may lack the index
+    for row in campaign.rows:
+        del row["source_record_index"]
+    with pytest.raises(ValueError, match="source_record_index"):
+        run(make_config(campaign.manifest(), run_directory=campaign.root.parent / "missing"))
+
+
+def test_shifted_numbering_is_detected_by_residue_identity(make_config, campaign):
+    campaign.add("p1")
+    campaign.add("p2", offset=2, transform=rigid(30, [2, 0, 1]))  # overlapping, shifted numbering
+    manifest = campaign.manifest()
+    _, numbered = run(make_config(manifest, run_directory=campaign.root.parent / "numbering"))
+    assert numbered.status == JobStatus.FAILED
+    excluded = {row["pose_id"]: row for row in rows(numbered.paths["membership"])}
+    assert "sequence_alignment" in excluded["p2"]["excluded_reason"]
+    _, aligned = run(make_config(
+        manifest, residue_mapping="sequence_alignment", run_directory=campaign.root.parent / "aligned"
+    ))
+    assert aligned.status == JobStatus.COMPLETED, aligned.metrics
+    membership = rows(aligned.paths["membership"])
+    assert len({row["cluster_id"] for row in membership}) == 1
+    assert all(float(row["pocket_residue_identity"]) == 1.0 for row in membership)
+
+
+def test_representative_prefers_configured_quality_then_medoid(make_config, campaign):
+    coordinates = campaign.ligand.GetConformer().GetPositions()
+    for index, shift in enumerate((0.0, 0.4, 0.8)):
+        campaign.add(f"close{index}", ligand_coordinates=coordinates + [shift, 0, 0],
+                     qc_class="repairable" if index == 1 else "plausible")
+    manifest = campaign.manifest()
+    rule = {"prefer": [{"column": "qc_class", "values": ["plausible", "repairable"]}]}
+    _, medoid = run(make_config(manifest, criteria={"interaction_similarity": None},
+                                run_directory=campaign.root.parent / "medoid"))
+    _, preferred = run(make_config(manifest, criteria={"interaction_similarity": None}, representative=rule,
+                                   run_directory=campaign.root.parent / "preferred"))
+    (by_medoid,) = rows(medoid.paths["clusters"])
+    (by_quality,) = rows(preferred.paths["clusters"])
+    assert by_medoid["representative_pose_id"] == by_medoid["medoid_pose_id"] == "close1"
+    assert by_quality["medoid_pose_id"] == "close1"
+    assert by_quality["representative_pose_id"] == "close0"  # plausible; tie on summed distance by pose_id
+    member = {row["pose_id"]: row for row in rows(preferred.paths["membership"])}
+    assert member["close0"]["is_representative"] == "1"
+    assert float(member["close2"]["ligand_rmsd_to_representative"]) == pytest.approx(0.8, abs=1e-6)
+    schema = json.loads((Path(preferred.paths["representatives_manifest"]).parent
+                         / "cluster_manifest.schema.json").read_text())
+    assert schema["representative"]["prefer"] == rule["prefer"]
+    with pytest.raises(ValueError, match="absent from every pose manifest"):
+        run(make_config(manifest, representative={"prefer": [{"column": "nope", "values": ["x"]}]},
+                        run_directory=campaign.root.parent / "absent"))
+
+
+def test_cluster_id_prefix_namespaces_clustering_stages(make_config, campaign):
+    campaign.add("p1")
+    manifest = campaign.manifest()
+    _, plain = run(make_config(manifest, run_directory=campaign.root.parent / "plain"))
+    _, staged = run(make_config(manifest, cluster_id_prefix="c2", run_directory=campaign.root.parent / "staged"))
+    (plain_id,) = set(assignment(plain).values())
+    (staged_id,) = set(assignment(staged).values())
+    assert staged_id == f"c2_{plain_id}"
+    (representative,) = rows(staged.paths["representatives_manifest"])
+    assert representative["pose_file"] == f"ligands/{staged_id}.sdf"
+    with pytest.raises(ValueError, match="cluster_id_prefix"):
+        make_config(manifest, cluster_id_prefix="bad prefix")

@@ -10,6 +10,7 @@ from caddforge.config import BaseConfig
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _RESIDUE = re.compile(r"^(?P<chain>[^:\s]+):(?P<number>-?\d+)(?P<icode>[A-Za-z]?)$")
+_PREFIX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 
 
 class PocketSettings(BaseModel):
@@ -145,6 +146,51 @@ class ContactSettings(BaseModel):
     )
 
 
+class PreferenceRule(BaseModel):
+    """Ordered preference on one manifest column for representative selection."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    column: str = Field(description="Manifest column, for example qc_class.", examples=["qc_class"])
+    values: list[str] = Field(
+        min_length=1,
+        description="Values from most to least preferred; unlisted or missing values rank last.",
+        examples=[["plausible", "repairable"]],
+    )
+
+    @field_validator("values")
+    @classmethod
+    def _unique(cls, values: list[str]) -> list[str]:
+        if len(set(values)) != len(values):
+            raise ValueError("representative.prefer values must be unique")
+        return values
+
+
+class RepresentativeSettings(BaseModel):
+    """How each cluster's representative is chosen.
+
+    Members are ranked by the ``prefer`` rules in order, then by summed distance to
+    the other members (the medoid), then by ``pose_id``. Without rules the
+    representative is the medoid. Do not prefer by native confidence scores across
+    engines; they are not comparable.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    prefer: list[PreferenceRule] = Field(
+        default_factory=list,
+        description="Ordered column preferences applied before the medoid criterion.",
+    )
+
+    @field_validator("prefer")
+    @classmethod
+    def _columns(cls, rules: list[PreferenceRule]) -> list[PreferenceRule]:
+        columns = [rule.column for rule in rules]
+        if len(set(columns)) != len(columns):
+            raise ValueError("representative.prefer columns must be unique")
+        return rules
+
+
 class ClusterComplexesConfig(BaseConfig):
     """Joint receptor-ligand clustering of complexes from any producer."""
 
@@ -170,10 +216,27 @@ class ClusterComplexesConfig(BaseConfig):
             "sequence_alignment: per-chain global alignment to the group's reference receptor."
         ),
     )
+    min_pocket_residue_identity: float = Field(
+        default=0.9,
+        ge=0,
+        le=1,
+        description=(
+            "Minimum fraction of mapped pocket residues whose residue name matches the "
+            "reference; lower values make the pose unprocessable (catches shifted numbering)."
+        ),
+    )
     pocket: PocketSettings = Field(default_factory=PocketSettings)
     superposition: SuperpositionSettings = Field(default_factory=SuperpositionSettings)
     criteria: CriteriaSettings = Field(default_factory=CriteriaSettings)
     contacts: ContactSettings = Field(default_factory=ContactSettings)
+    representative: RepresentativeSettings = Field(default_factory=RepresentativeSettings)
+    cluster_id_prefix: str | None = Field(
+        default=None,
+        description=(
+            "Prefix of cluster ids (for example c1 and c2 for two clustering stages of the "
+            "same groups), so ids from different runs over the same groups never collide."
+        ),
+    )
     max_symmetry_matches: int = Field(
         default=10000, ge=1, description="Maximum ligand graph automorphisms for symmetry-corrected RMSD."
     )
@@ -200,6 +263,8 @@ class ClusterComplexesConfig(BaseConfig):
             raise ValueError("pose_manifest_paths must be unique")
         if len(set(self.group_by)) != len(self.group_by):
             raise ValueError("group_by columns must be unique")
+        if self.cluster_id_prefix is not None and not _PREFIX.match(self.cluster_id_prefix):
+            raise ValueError("cluster_id_prefix uses letters, digits, '-' and '_' (at most 32 characters)")
         return self
 
     @classmethod
@@ -211,10 +276,13 @@ class ClusterComplexesConfig(BaseConfig):
                 "pose_manifest_paths": ["results/predict/usable_pose_manifest.csv"],
                 "group_by": ["microstate_id"],
                 "residue_mapping": "numbering",
+                "min_pocket_residue_identity": 0.9,
                 "pocket": PocketSettings().model_dump(mode="json"),
                 "superposition": SuperpositionSettings().model_dump(mode="json"),
                 "criteria": CriteriaSettings().model_dump(mode="json"),
                 "contacts": ContactSettings().model_dump(mode="json"),
+                "representative": {"prefer": [{"column": "qc_class", "values": ["plausible", "repairable"]}]},
+                "cluster_id_prefix": None,
                 "max_symmetry_matches": 10000,
                 "support_columns": ["source", "engine", "seed"],
                 "allow_excluded_poses": False,

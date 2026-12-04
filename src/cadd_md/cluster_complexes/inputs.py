@@ -23,7 +23,7 @@ from .config import ResidueKey
 
 logger = logging.getLogger(__name__)
 
-REQUIRED_COLUMNS = ("pose_id", "pose_file", "receptor_file")
+REQUIRED_COLUMNS = ("pose_id", "pose_file", "source_record_index", "receptor_file")
 #: Upstream outcomes that make a row unsuitable for clustering (reported, not failed).
 REJECTED_QC_CLASSES = frozenset({"fatal", "not_assessed"})
 BACKBONE_ATOMS = frozenset({"N", "CA", "C", "O", "OXT"})
@@ -139,13 +139,6 @@ def read_manifests(
 
 
 def _pose_row(manifest: Path, line: int, row: dict[str, str], group_by: list[str]) -> PoseRow:
-    index_text = row.get("source_record_index") or "1"
-    try:
-        record_index = int(index_text)
-    except ValueError as error:
-        raise ValueError(f"{manifest}:{line}: source_record_index {index_text!r} is not an integer") from error
-    if record_index < 1:
-        raise ValueError(f"{manifest}:{line}: source_record_index is one-based")
     rejection = None
     if row.get("execution_error"):
         rejection = f"execution_error: {row['execution_error']}"
@@ -155,6 +148,21 @@ def _pose_row(manifest: Path, line: int, row: dict[str, str], group_by: list[str
         rejection = f"qc_class: {row['qc_class']}"
     elif not row["pose_file"] or not row["receptor_file"]:
         rejection = "no pose_file or receptor_file"
+    index_text = row.get("source_record_index", "")
+    if not index_text:
+        if rejection is None:
+            # The exact record is required; the first record is never assumed.
+            raise ValueError(f"{manifest}:{line}: empty source_record_index for pose {row['pose_id']!r}")
+        record_index = 1  # unused: the row is reported as rejected
+    else:
+        try:
+            record_index = int(index_text)
+        except ValueError as error:
+            raise ValueError(
+                f"{manifest}:{line}: source_record_index {index_text!r} is not an integer"
+            ) from error
+        if record_index < 1:
+            raise ValueError(f"{manifest}:{line}: source_record_index is one-based")
     complex_value = row.get("complex_file") or ""
     return PoseRow(
         pose_id=row["pose_id"],

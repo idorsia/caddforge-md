@@ -13,7 +13,8 @@ Per group (by default one ligand graph):
 5. ``d = max(metric / threshold)`` over the enabled criteria; complete linkage at
    ``d <= 1`` guarantees every pair in a cluster satisfies every criterion, so
    distinct receptor conformations stay separate even with similar ligand poses.
-6. Each cluster is represented by its medoid (smallest summed ``d``; ties by ``pose_id``).
+6. Each cluster is represented by the member ranked first by the configured
+   preference rules, then by summed ``d`` (the medoid), then by ``pose_id``.
 """
 
 from __future__ import annotations
@@ -89,6 +90,7 @@ class Cluster:
     members: list[str]
     max_member_distance: float
     support: dict[str, dict[str, int]]
+    medoid: str = ""
 
 
 @dataclass
@@ -107,6 +109,7 @@ class GroupResult:
     clusters: list[Cluster] = field(default_factory=list)
     assignment: dict[str, str] = field(default_factory=dict)
     to_representative: dict[str, dict[str, float]] = field(default_factory=dict)
+    residue_identity: dict[str, float] = field(default_factory=dict)
     pairs: list[dict[str, Any]] = field(default_factory=list)
     exclusions: list[Exclusion] = field(default_factory=list)
     error: str | None = None
@@ -144,6 +147,7 @@ def cluster_group(
             if pose.pose_id not in excluded
         )
         result.clusters, result.assignment, result.to_representative, result.pairs = [], {}, {}, []
+        result.residue_identity = {}
     return result
 
 
@@ -189,7 +193,8 @@ def _cluster(
                     "unprocessable",
                     f"Ligand graph (elements, hydrogen counts, connectivity) differs from the group's "
                     f"majority graph (reference pose {reference_pose.pose_id}; {len(counts)} distinct "
-                    "graphs in the group)",
+                    "graphs in the group; group by microstate when a ligand has several protonation "
+                    "states or tautomers)",
                 )
             )
             continue
@@ -230,6 +235,19 @@ def _cluster(
                 )
             )
             continue
+        identity = pocket_residue_identity(pocket, names, receptor, mapping)
+        if identity < config.min_pocket_residue_identity:
+            result.exclusions.append(
+                Exclusion(
+                    pose.pose_id,
+                    "unprocessable",
+                    f"Only {identity:.0%} of mapped pocket residues have the reference residue name "
+                    f"(minimum {config.min_pocket_residue_identity:.0%}); the receptor numbering differs "
+                    "from the reference: use residue_mapping: sequence_alignment",
+                )
+            )
+            continue
+        result.residue_identity[pose.pose_id] = identity
         inverse = {value: key for key, value in mapping.items()}
         states.append(
             _PoseState(
@@ -243,6 +261,20 @@ def _cluster(
     if not states:
         raise GroupError("No pose could be superposed on the pocket")
     _link(result, states, automorphisms, layout, config)
+
+
+def pocket_residue_identity(
+    pocket: list[ResidueKey], names: list[str], receptor: Receptor, mapping: dict[ResidueKey, ResidueKey]
+) -> float:
+    """Fraction of mapped pocket residues whose name equals the reference residue name."""
+    mapped = [
+        (receptor.residues[mapping[key]].name, name)
+        for key, name in zip(pocket, names)
+        if key in mapping and mapping[key] in receptor.residues
+    ]
+    if not mapped:
+        return 0.0
+    return sum(1 for observed, expected in mapped if observed == expected) / len(mapped)
 
 
 def _graph_match(reference: Any, graph: Any) -> tuple[int, ...] | None:
@@ -381,10 +413,14 @@ def _link(
     for members in groups.values():
         sums = distances[np.ix_(members, members)].sum(axis=1)
         medoid = members[int(np.argmin(sums))]  # members are in pose_id order
-        found.append((medoid, members))
-    found.sort(key=lambda item: (-len(item[1]), states[item[0]].pose.pose_id))
-    for number, (medoid, members) in enumerate(found, start=1):
-        cluster_id = f"{result.group_id}_c{number:04d}"
+        ranked = sorted(
+            zip(members, sums),
+            key=lambda item: (*_preference(states[item[0]].pose, config), item[1], states[item[0]].pose.pose_id),
+        )
+        found.append((ranked[0][0], medoid, members))
+    found.sort(key=lambda item: (-len(item[2]), states[item[0]].pose.pose_id))
+    for number, (representative, medoid, members) in enumerate(found, start=1):
+        cluster_id = cluster_identifier(result.group_id, number, config.cluster_id_prefix)
         support: dict[str, dict[str, int]] = {}
         for column in config.support_columns:
             values = Counter(states[index].pose.row.get(column, "") for index in members)
@@ -394,16 +430,17 @@ def _link(
         result.clusters.append(
             Cluster(
                 cluster_id=cluster_id,
-                representative=states[medoid].pose.pose_id,
+                representative=states[representative].pose.pose_id,
                 members=[states[index].pose.pose_id for index in members],
                 max_member_distance=float(distances[np.ix_(members, members)].max()),
                 support=support,
+                medoid=states[medoid].pose.pose_id,
             )
         )
         for index in members:
             pose_id = states[index].pose.pose_id
             result.assignment[pose_id] = cluster_id
-            if index == medoid:
+            if index == representative:
                 result.to_representative[pose_id] = {
                     "distance": 0.0,
                     "ligand_rmsd": 0.0,
@@ -413,7 +450,22 @@ def _link(
                     "interaction_similarity": 1.0,
                 }
             else:
-                metrics = pair_metrics[(min(index, medoid), max(index, medoid))]
+                metrics = pair_metrics[(min(index, representative), max(index, representative))]
                 result.to_representative[pose_id] = {
                     name: metrics[name] for name in ("distance", *METRICS)
                 }
+
+
+def _preference(pose: PoseRow, config: ClusterComplexesConfig) -> tuple[int, ...]:
+    """Rank of a pose under the representative preference rules (lower is better)."""
+    ranks = []
+    for rule in config.representative.prefer:
+        value = pose.row.get(rule.column, "")
+        ranks.append(rule.values.index(value) if value in rule.values else len(rule.values))
+    return tuple(ranks)
+
+
+def cluster_identifier(group_id: str, number: int, prefix: str | None) -> str:
+    """Cluster id, optionally namespaced by a run prefix."""
+    base = f"{group_id}_c{number:04d}"
+    return f"{prefix}_{base}" if prefix else base

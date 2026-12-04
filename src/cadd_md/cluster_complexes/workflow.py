@@ -42,6 +42,7 @@ CLUSTER_COLUMNS = (
     "representative_pose_id",
     "distance_to_representative",
     *(f"{name}_to_representative" for name in METRICS),
+    "pocket_residue_identity",
     "exclusion_kind",
     "excluded_reason",
     "source_manifest",
@@ -60,6 +61,7 @@ CLUSTER_TABLE_COLUMNS = (
     "cluster_id",
     "cluster_size",
     "representative_pose_id",
+    "medoid_pose_id",
     "member_pose_ids",
     "max_member_distance",
     "support",
@@ -103,9 +105,12 @@ class ClusterComplexesWorkflow(Workflow):
     # ------------------------------------------------------------------ preparation
     def preflight(self) -> tuple[list[PoseRow], dict[str, Any]]:
         """Validate the manifests and record their reviewed digests."""
-        rows, _ = read_manifests(self.config.pose_manifest_paths, self.config.group_by)
+        rows, columns = read_manifests(self.config.pose_manifest_paths, self.config.group_by)
         if not rows:
             raise ValueError("The pose manifests contain no rows")
+        absent = [rule.column for rule in self.config.representative.prefer if rule.column not in columns]
+        if absent:
+            raise ValueError(f"representative.prefer columns absent from every pose manifest: {', '.join(absent)}")
         reviewed = {
             "pose_manifests": [
                 {"path": str(path), "sha256": file_sha256(path)} for path in self.config.pose_manifest_paths
@@ -321,6 +326,7 @@ class ClusterComplexesWorkflow(Workflow):
                     "cluster_id": cluster.cluster_id,
                     "cluster_size": len(cluster.members),
                     "representative_pose_id": cluster.representative,
+                    "medoid_pose_id": cluster.medoid,
                     "member_pose_ids": ";".join(cluster.members),
                     "max_member_distance": cluster.max_member_distance,
                     "support": json.dumps(cluster.support, sort_keys=True),
@@ -337,6 +343,11 @@ class ClusterComplexesWorkflow(Workflow):
                 "group_by": self.config.group_by,
                 "criteria": self.config.criteria.model_dump(mode="json"),
                 "distance": "max(metric / threshold) over enabled criteria; complete linkage at <= 1",
+                "representative": {
+                    "prefer": self.config.representative.model_dump(mode="json")["prefer"],
+                    "then": "smallest summed distance to the other members (medoid), then pose_id",
+                },
+                "cluster_id_prefix": self.config.cluster_id_prefix,
                 "paths": (
                     "pose_file, receptor_file and complex_file of representatives.csv are relative "
                     "to the manifest and checksummed in manifest_checksums.json; other *_file "
@@ -374,6 +385,7 @@ class ClusterComplexesWorkflow(Workflow):
                 is_representative=int(cluster.representative == row.pose_id),
                 representative_pose_id=cluster.representative,
                 distance_to_representative=to_representative["distance"],
+                pocket_residue_identity=result.residue_identity.get(row.pose_id),
                 **{f"{name}_to_representative": to_representative[name] for name in METRICS},
             )
         elif row.pose_id in exclusions:
