@@ -82,10 +82,49 @@ def _append_ligand(structure: PdbStructure, molecule: Any, name: str) -> PdbStru
     return result
 
 
+def _reconstruct_terminal_oxt(source: Path, directory: Path) -> Path:
+    """Copy the input with missing chain-terminal OXT atoms placed geometrically.
+
+    Reuses the md/fix-structure text-level terminal repair without residue
+    substitutions. The repair record lists every reconstructed atom.
+    """
+    from cadd_md.fix_structure.repair import normalize_nonstandard_residues_pdb
+
+    repaired = directory / "terminal_oxt_input.pdb"
+    metadata = normalize_nonstandard_residues_pdb(
+        source,
+        repaired,
+        mode="always",
+        reconstruct_terminal_oxt=True,
+        terminal_treatment="charged",
+        substitutions={},
+    )
+    if metadata.get("skipped_terminal_repairs"):
+        raise ValueError(
+            f"Terminal OXT could not be reconstructed: {metadata['skipped_terminal_repairs']}"
+        )
+    write_record(
+        directory / "terminal_oxt_repair.json",
+        {
+            "schema_version": 1,
+            "source": str(source),
+            "source_sha256": sha256_file(source),
+            "output_sha256": sha256_file(repaired),
+            "reconstructed_oxt": metadata.get("reconstructed_oxt", []),
+            "deprotonated_termini": metadata.get("deprotonated_termini", []),
+            "geometry": "planar carboxylate, 1.25 A C-OXT; relaxed by the minimization",
+        },
+    )
+    return repaired
+
+
 def read_inputs(config: MinimizeConfig, directory: Path) -> InputComplex:
     """Resolve identities and reject unaccounted components before parameterization."""
     directory.mkdir(parents=True, exist_ok=True)
-    structure = read_pdb(config.complex_pdb_path or config.protein_pdb_path)
+    source = config.complex_pdb_path or config.protein_pdb_path
+    if config.terminal_oxt == "reconstruct":
+        source = _reconstruct_terminal_oxt(source, directory)
+    structure = read_pdb(source)
     if config.protein_pdb_path is not None:
         if any(r.name == config.lig_resname for r in structure.residues):
             raise ValueError(

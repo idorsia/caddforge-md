@@ -100,6 +100,14 @@ class MinimizeConfig(BaseConfig):
 
     complex_pdb_path: Path | None = None
     protein_pdb_path: Path | None = None
+    terminal_oxt: Literal["require", "reconstruct"] = Field(
+        default="require",
+        description=(
+            "require: a free C-terminus without OXT is a missing heavy atom and fails preparation. "
+            "reconstruct: place a missing OXT geometrically (planar carboxylate) on chain termini, "
+            "for example for predicted structures that omit it; recorded in preparation/inputs."
+        ),
+    )
     ligand_path: Path
     lig_resname: str = "LIG"
     ligand_atom_map_path: Path | None = None
@@ -188,6 +196,13 @@ class MinimizeConfig(BaseConfig):
         if self.metal_sites and self.amber_topology_path is None:
             raise ValueError(
                 "Metal-site parameterization requires prepared Amber input"
+            )
+        if self.terminal_oxt == "reconstruct" and (
+            self.amber_topology_path is not None or self.protein_states_path is not None
+        ):
+            raise ValueError(
+                "terminal_oxt: reconstruct changes the input structure; it cannot be combined "
+                "with prepared Amber input or supplied protein-state records"
             )
         indices = [c.residue_index for c in self.cofactors]
         if len(set(indices)) != len(indices):

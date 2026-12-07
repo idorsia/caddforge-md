@@ -418,3 +418,41 @@ def test_missing_standard_protein_bond_rejected_without_pdb_conect(
         _validate_standard_protein_bonds(
             broken, prepared.structure, inputs, prepared.input_residue_indices
         )
+
+
+@pytest.mark.external
+def test_missing_terminal_oxt_is_rejected_or_reconstructed(tmp_path, ordinary_input):
+    """Predicted structures often omit OXT; reconstruction is explicit and recorded."""
+    structure = read_pdb(ordinary_input.complex_pdb_path)
+    protein = tmp_path / "no_oxt_protein.pdb"
+    dropped = {
+        a.identity.index for a in structure.atoms if a.identity.element == "H" or a.identity.name == "OXT"
+    }
+    structure.bonds = [(a, b, order) for a, b, order in structure.bonds if a not in dropped and b not in dropped]
+    keep = [
+        a.identity.index
+        for a in structure.atoms
+        if structure.residues[a.identity.residue_index].name != "LIG" and a.identity.index not in dropped
+    ]
+    assert any(structure.atoms[i].identity.name == "OXT" for i in dropped)
+    write_pdb_subset(structure, protein, keep)
+    rejected = MinimizeConfig(protein_pdb_path=protein, ligand_path=ordinary_input.ligand_path)
+    with pytest.raises(ValueError, match="heavy atom"):
+        prepare_complex(rejected, tmp_path / "rejected")
+    config = MinimizeConfig(
+        protein_pdb_path=protein, ligand_path=ordinary_input.ligand_path, terminal_oxt="reconstruct"
+    )
+    prepared = prepare_complex(config, tmp_path / "reconstructed")
+    record = json.loads((tmp_path / "reconstructed" / "inputs" / "terminal_oxt_repair.json").read_text())
+    assert record["source_sha256"] == sha256_file(protein)
+    assert record["reconstructed_oxt"]
+    names = {a.identity.name for a in prepared.structure.atoms}
+    assert "OXT" in names
+    with pytest.raises(ValueError, match="cannot be combined"):
+        MinimizeConfig(
+            protein_pdb_path=protein,
+            ligand_path=ordinary_input.ligand_path,
+            terminal_oxt="reconstruct",
+            protein_states_path=protein,
+            protein_links_path=protein,
+        )
