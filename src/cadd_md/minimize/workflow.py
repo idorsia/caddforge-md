@@ -127,6 +127,7 @@ class MinimizeWorkflow(TrajectoryWorkflowMixin, Workflow):
             metrics = self._metrics(report)
             extra = {
                 "quality_flags": report["quality_flags"],
+                "strict_quality_failed": outcome.strict_quality_failed,
                 "convergence": report["convergence"],
                 "mode": self.config.mode,
                 "physical_model": prepared.summary["physical_model"],
@@ -202,6 +203,7 @@ class MinimizeWorkflow(TrajectoryWorkflowMixin, Workflow):
             "regions": "regions.json",
             "atom_mapping": "preparation/atom_mapping.json",
             "preparation_summary": "preparation/preparation_summary.json",
+            "terminal_oxt_repair": "preparation/inputs/terminal_oxt_repair.json",
             "physical_system": "preparation/physical_system.xml",
             "prepared_positions": "preparation/prepared_positions_nm.npy",
             "minimized_positions": "minimization/minimized_positions_nm.npy",

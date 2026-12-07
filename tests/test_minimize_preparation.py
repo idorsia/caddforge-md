@@ -456,3 +456,24 @@ def test_missing_terminal_oxt_is_rejected_or_reconstructed(tmp_path, ordinary_in
             protein_states_path=protein,
             protein_links_path=protein,
         )
+
+
+def test_terminal_oxt_repair_records_alias_and_proton_removal(tmp_path):
+    from cadd_md.minimize.inputs import _reconstruct_terminal_oxt
+
+    source = tmp_path / "protonated.pdb"
+    source.write_text(
+        "ATOM      1   CA ALA A   1       0.000   0.000   0.000  1.00  0.00           C\n"
+        "ATOM      2    C ALA A   1       1.500   0.000   0.000  1.00  0.00           C\n"
+        "ATOM      3  OT1 ALA A   1       2.000   1.000   0.000  1.00  0.00           O\n"
+        "ATOM      4  OT2 ALA A   1       2.000  -1.000   0.000  1.00  0.00           O\n"
+        "ATOM      5  HXT ALA A   1       3.000  -1.000   0.000  1.00  0.00           H\n"
+        "TER\nEND\n"
+    )
+    repaired = _reconstruct_terminal_oxt(source, tmp_path)
+    record = json.loads((tmp_path / "terminal_oxt_repair.json").read_text())
+    assert record["source_sha256"] == sha256_file(source)
+    assert record["output_sha256"] == sha256_file(repaired)
+    assert not record["reconstructed_oxt"]
+    assert {item["from"]: item["to"] for item in record["renamed_terminal_oxygens"]} == {"OT1": "O", "OT2": "OXT"}
+    assert record["deprotonated_termini"][0]["removed_protons"] == ["HXT"]

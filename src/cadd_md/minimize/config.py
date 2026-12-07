@@ -105,7 +105,8 @@ class MinimizeConfig(BaseConfig):
         description=(
             "require: a free C-terminus without OXT is a missing heavy atom and fails preparation. "
             "reconstruct: place a missing OXT geometrically (planar carboxylate) on chain termini, "
-            "for example for predicted structures that omit it; recorded in preparation/inputs."
+            "for example for predicted structures that omit it. Charged-terminal repair also normalizes "
+            "oxygen aliases and removes recognized terminal acid protons; edits are recorded in preparation/inputs."
         ),
     )
     ligand_path: Path

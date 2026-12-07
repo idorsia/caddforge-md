@@ -86,7 +86,8 @@ def _reconstruct_terminal_oxt(source: Path, directory: Path) -> Path:
     """Copy the input with missing chain-terminal OXT atoms placed geometrically.
 
     Reuses the md/fix-structure text-level terminal repair without residue
-    substitutions. The repair record lists every reconstructed atom.
+    substitutions. The repair record lists reconstructed atoms, oxygen aliases,
+    and removed terminal acid protons.
     """
     from cadd_md.fix_structure.repair import normalize_nonstandard_residues_pdb
 
@@ -112,6 +113,7 @@ def _reconstruct_terminal_oxt(source: Path, directory: Path) -> Path:
             "output_sha256": sha256_file(repaired),
             "reconstructed_oxt": metadata.get("reconstructed_oxt", []),
             "deprotonated_termini": metadata.get("deprotonated_termini", []),
+            "renamed_terminal_oxygens": metadata.get("renamed_terminal_oxygens", []),
             "geometry": "planar carboxylate, 1.25 A C-OXT; relaxed by the minimization",
         },
     )

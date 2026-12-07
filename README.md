@@ -90,10 +90,10 @@ Repair incomplete proteins upstream with `md/fix-structure`. The one exception i
 opt-in: `terminal_oxt: reconstruct` places a missing chain-terminal `OXT`
 geometrically (planar carboxylate, reusing the `md/fix-structure` terminal repair),
 as structure predictors often omit it; the default `require` treats it as a missing
-heavy atom. Reconstructed atoms are listed in
-`preparation/inputs/terminal_oxt_repair.json` with the source checksum, and the
-option cannot be combined with prepared Amber input or supplied protein-state
-records. Bare histidines need
+heavy atom. The charged-terminal repair also normalizes terminal oxygen aliases
+and removes recognized terminal acid protons. The edit list and input and output
+checksums are in `preparation/inputs/terminal_oxt_repair.json`. The option cannot
+be combined with prepared Amber input or supplied protein-state records. Bare histidines need
 unambiguous hydrogen evidence or an explicit `residue_states` entry. Optional
 `protein_states_path` and `protein_links_path` must be provided together and match
 the input structure checksum. Covalent target ligands are rejected.

@@ -150,6 +150,7 @@ def test_strict_quality_failure_still_publishes_finite_pose(workflow):
     assert result.status is JobStatus.FAILED
     assert result.paths["minimized_ligand"].is_file()
     assert result.metrics["quality_flag_count"] > 0
+    assert result.extra["strict_quality_failed"] is True
 
 
 def test_tool_entrypoint_and_example_are_discoverable(monkeypatch):
