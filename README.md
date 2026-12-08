@@ -22,7 +22,7 @@ and `caddforge-docking>=0.8.0`. Its GUI extra requires `caddforge-gui>=0.7.0`.
 - [`openbpmd`](#tool-openbpmd)
 - [`grand`](#tool-grand)
 - [`inducia`](#tool-inducia)
-- [`minimize`](#tool-minimize)
+- [`minimize`](#tool-minimize) (with [`ligand-parameters`](#reusing-ligand-parameters-md-ligand-parameters))
 
 ## Tool: `minimize`
 
@@ -74,6 +74,22 @@ submission working directory. Use the core CLI/backend for Slurm submission;
 the scientific workflow contains no scheduler-specific execution logic.
 Choose a fresh `run_directory` for each run; existing minimization outputs are
 preserved and cannot be overwritten by a new job.
+
+### Reusing ligand parameters (`md/ligand-parameters`)
+
+`md/ligand-parameters` generates GAFF2/AM1-BCC parameters for one ligand once and
+publishes `results/ligand_parameters/ligand_parameters.json`. Pass it as
+`ligand_parameters_path` to every `md/minimize` job of the same ligand to skip
+antechamber. The manifest is bound to the ordered ligand graph (atom order,
+elements, formal charges, bonds), so poses must be written with the same atom
+order. The pose coordinates replace the parameter conformer, and the result is
+validated like freshly generated parameters. All poses then share the charges of
+the parameterization conformer. See the MD guide in `caddforge-docs` for details.
+
+```bash
+caddforge show-config md ligand-parameters
+caddforge run md ligand-parameters --config ligand_parameters.yaml
+```
 
 ### Inputs and physical model
 

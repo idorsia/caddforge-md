@@ -39,6 +39,7 @@ md-cluster-complexes = "cadd_md.tool:ClusterComplexesTool"
 md-grand = "cadd_md.tool:GrandTool"
 md-inducia = "cadd_md.tool:InduciaTool"
 md-minimize = "cadd_md.tool:MinimizeTool"
+md-ligand-parameters = "cadd_md.tool:LigandParametersTool"
 md-gamd = "cadd_md.tool:GaMDTool"
 md-gamd-analysis = "cadd_md.tool:GaMDAnalysisTool"
 

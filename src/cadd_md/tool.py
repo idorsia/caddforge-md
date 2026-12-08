@@ -15,6 +15,7 @@ from .fix_structure.workflow import FixStructureConfig, FixStructureWorkflow
 from .plain_md.workflow import PlainMDConfig, PlainMDWorkflow
 from .trajectory_analysis import TrajectoryAnalysisConfig, TrajectoryAnalysisWorkflow
 from .minimize import MinimizeConfig, MinimizeWorkflow
+from .ligand_parameters import LigandParametersConfig, LigandParametersWorkflow
 from .gamd import GaMDConfig, GaMDWorkflow
 from .gamd.analysis_workflow import GaMDAnalysisConfig, GaMDAnalysisWorkflow
 from .gamd.resume import RESUME_SPEC
@@ -93,6 +94,7 @@ class MinimizeTool(ToolPlugin):
         InputPort("amber_topology", ArtifactKind.FILE, "amber_topology_path", required=False),
         InputPort("amber_coordinates", ArtifactKind.FILE, "amber_coordinates_path", required=False),
         InputPort("amber_mapping", ArtifactKind.FILE, "amber_mapping_path", required=False),
+        InputPort("ligand_parameters", ArtifactKind.FILE, "ligand_parameters_path", required=False),
     )
     output_ports = (
         OutputPort("complex", ArtifactKind.COMPLEX_STRUCTURE, "minimized_complex"),
@@ -116,6 +118,23 @@ class MinimizeTool(ToolPlugin):
         OutputPort("receptor_protein_links", ArtifactKind.FILE, "receptor_protein_links"),
         OutputPort("iteration_trace", ArtifactKind.FILE, "iteration_trace", required=False),
         OutputPort("output_dir", ArtifactKind.DIRECTORY, "output_dir"),
+    )
+
+
+class LigandParametersTool(ToolPlugin):
+    """GAFF2/AM1-BCC parameters of one ligand, reusable by md/minimize for all its poses."""
+
+    section = "md"
+    name = "ligand-parameters"
+    config_cls = LigandParametersConfig
+    workflow_cls = LigandParametersWorkflow
+    input_ports = (InputPort("ligand", ArtifactKind.MOLECULE_COLLECTION, "ligand_path"),)
+    output_ports = (
+        OutputPort("ligand_parameters", ArtifactKind.FILE, "ligand_parameters",
+                   description="ligand_parameters.json for md/minimize ligand_parameters_path."),
+        OutputPort("mol2", ArtifactKind.FILE, "mol2"),
+        OutputPort("frcmod", ArtifactKind.FILE, "frcmod"),
+        OutputPort("result_record", ArtifactKind.FILE, "result_record"),
     )
 
 

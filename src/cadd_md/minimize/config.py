@@ -122,6 +122,15 @@ class MinimizeConfig(BaseConfig):
     amber_topology_path: Path | None = None
     amber_coordinates_path: Path | None = None
     amber_mapping_path: Path | None = None
+    ligand_parameters_path: Path | None = Field(
+        default=None,
+        description=(
+            "ligand_parameters.json from md/ligand-parameters: reuse its GAFF2/AM1-BCC parameters for the "
+            "target ligand instead of running antechamber. The pose must have the same ordered ligand "
+            "graph (atom order, elements, charges, bonds); its coordinates replace the parameter "
+            "conformer and the result is validated like generated parameters."
+        ),
+    )
     mode: MinimizeMode = "ligand_only"
     pocket_radius_angstrom: PositiveFinite = 5.0
     shell_radius_angstrom: PositiveFinite = 5.0
@@ -198,6 +207,11 @@ class MinimizeConfig(BaseConfig):
             raise ValueError(
                 "Metal-site parameterization requires prepared Amber input"
             )
+        if self.ligand_parameters_path is not None and self.amber_topology_path is not None:
+            raise ValueError(
+                "ligand_parameters_path applies to automatic preparation; prepared Amber input "
+                "already contains the ligand parameters"
+            )
         if self.terminal_oxt == "reconstruct" and (
             self.amber_topology_path is not None or self.protein_states_path is not None
         ):
@@ -222,6 +236,7 @@ class MinimizeConfig(BaseConfig):
             "amber_topology_path",
             "amber_coordinates_path",
             "amber_mapping_path",
+            "ligand_parameters_path",
         ):
             value = getattr(self, name)
             if value is not None:

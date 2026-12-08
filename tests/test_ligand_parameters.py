@@ -1,0 +1,135 @@
+"""md/ligand-parameters and their reuse by md/minimize (real AmberTools/OpenMM)."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from cadd_md.ligand_parameters import (
+    LigandParameterError,
+    LigandParametersConfig,
+    LigandParametersWorkflow,
+    ligand_graph_sha256,
+    read_manifest,
+)
+from cadd_md.minimize.config import MinimizeConfig
+from cadd_md.minimize.preparation import prepare_complex
+from test_openbpmd_real_preparation import generated_input
+
+
+def _shift_ligand(source: Path, destination: Path, offset: float) -> Path:
+    """Same molecule and atom order, different conformer coordinates."""
+    from rdkit import Chem
+
+    molecule = Chem.SDMolSupplier(str(source), removeHs=False)[0]
+    conformer = molecule.GetConformer()
+    for index, xyz in enumerate(conformer.GetPositions()):
+        conformer.SetAtomPosition(index, (xyz + [0.0, 0.0, offset]).tolist())
+    writer = Chem.SDWriter(str(destination))
+    writer.write(molecule)
+    writer.close()
+    return destination
+
+
+@pytest.fixture
+def parameterized(tmp_path):
+    complex_path, ligand_path, _ = generated_input(tmp_path, contacting=True, ligand_smiles="CCO")
+    workflow = LigandParametersWorkflow(
+        LigandParametersConfig(ligand_path=ligand_path, run_directory=tmp_path / "params",
+                               registry_path=tmp_path / "registry.sqlite")
+    )
+    result = workflow.run(workflow.prepare_job())
+    return complex_path, ligand_path, result
+
+
+def test_graph_digest_covers_order_charge_and_bonds():
+    from rdkit import Chem
+
+    ethanol = Chem.AddHs(Chem.MolFromSmiles("CCO"))
+    reordered = Chem.RenumberAtoms(ethanol, list(reversed(range(ethanol.GetNumAtoms()))))
+    ethoxide = Chem.AddHs(Chem.MolFromSmiles("CC[O-]"))
+    assert ligand_graph_sha256(ethanol) == ligand_graph_sha256(Chem.Mol(ethanol))
+    assert ligand_graph_sha256(ethanol) != ligand_graph_sha256(reordered)
+    assert ligand_graph_sha256(ethanol) != ligand_graph_sha256(ethoxide)
+
+
+@pytest.mark.external
+def test_generated_parameters_are_published_and_checksummed(parameterized):
+    _, ligand_path, result = parameterized
+    assert result.status.value == "COMPLETED", result.metrics
+    manifest_path = result.paths["ligand_parameters"]
+    manifest = read_manifest(manifest_path)
+    assert manifest["forcefield"] == "GAFF2" and manifest["charges"] == "AM1-BCC"
+    assert manifest["net_charge"] == 0 and manifest["atom_count"] == 9
+    assert manifest["source"]["path"] == str(ligand_path)
+    assert sorted(manifest["mol2_atom_to_ligand_atom"].values()) == list(range(9))
+    # A changed parameter file is detected before use.
+    mol2 = Path(manifest_path).parent / manifest["mol2"]["file"]
+    mol2.write_text(mol2.read_text() + "\n")
+    with pytest.raises(LigandParameterError, match="digest"):
+        read_manifest(manifest_path)
+
+
+@pytest.mark.external
+def test_minimize_reuses_parameters_with_pose_coordinates(parameterized, tmp_path):
+    complex_path, ligand_path, result = parameterized
+    manifest_path = result.paths["ligand_parameters"]
+    generated = prepare_complex(MinimizeConfig(complex_pdb_path=complex_path, ligand_path=ligand_path),
+                                tmp_path / "generated")
+    supplied = prepare_complex(
+        MinimizeConfig(complex_pdb_path=complex_path, ligand_path=ligand_path,
+                       ligand_parameters_path=manifest_path),
+        tmp_path / "supplied",
+    )
+    # No antechamber run when parameters are supplied.
+    assert not any(Path(entry["argv"][0]).name == "antechamber" for entry in supplied.summary["commands"])
+    assert "supplied by md/ligand-parameters" in supplied.summary["physical_model"]["charges"]
+    evidence = next(iter(supplied.summary["generated_parameters"].values()))
+    assert evidence["supplied_parameters"]["ligand_graph_sha256"] == read_manifest(manifest_path)[
+        "ligand_graph_sha256"]
+    # Same pose coordinates and the same charges as a fresh parameterization of this conformer.
+    np.testing.assert_array_equal(supplied.positions_nm, generated.positions_nm)
+    reference = next(iter(generated.summary["generated_parameters"].values()))["charges_by_name"]
+    assert evidence["charges_by_name"] == pytest.approx(reference, abs=1e-6)
+
+
+@pytest.mark.external
+def test_parameters_follow_a_moved_pose_and_reject_another_ligand(parameterized, tmp_path):
+    from cadd_md.ligand_parameters import apply_ligand_parameters
+    from cadd_md.ligand_chemistry import load_authoritative_ligand
+
+    _, ligand_path, result = parameterized
+    manifest_path = result.paths["ligand_parameters"]
+    moved = load_authoritative_ligand(_shift_ligand(ligand_path, tmp_path / "moved.sdf", 3.0))
+    mol2, _, evidence = apply_ligand_parameters(manifest_path, moved, tmp_path / "pose", residue_name="LIG")
+    rows = [line.split() for line in mol2.read_text().split("@<TRIPOS>ATOM")[1].split("@<TRIPOS>")[0]
+            .strip().splitlines()]
+    mapping = json.loads(Path(manifest_path).read_text())["mol2_atom_to_ligand_atom"]
+    xyz = moved.GetConformer().GetPositions()
+    for row in rows:
+        np.testing.assert_allclose([float(v) for v in row[2:5]], xyz[mapping[row[0]]], atol=1e-4)
+    assert evidence["formal_charge"] == 0
+
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    other = Chem.AddHs(Chem.MolFromSmiles("CCN"))
+    AllChem.EmbedMolecule(other, randomSeed=1)
+    with pytest.raises(LigandParameterError, match="another ordered ligand graph"):
+        apply_ligand_parameters(manifest_path, other, tmp_path / "other", residue_name="LIG")
+    with pytest.raises(LigandParameterError, match="residue name"):
+        apply_ligand_parameters(manifest_path, moved, tmp_path / "renamed", residue_name="UNL")
+
+
+def test_config_and_tool_registration(tmp_path):
+    from cadd_md.tool import LigandParametersTool, MinimizeTool
+
+    ligand = tmp_path / "ligand.sdf"
+    ligand.write_text("placeholder\n")
+    with pytest.raises(ValueError, match="alphanumerics"):
+        LigandParametersConfig(ligand_path=ligand, lig_resname="L-1")
+    assert LigandParametersTool.name == "ligand-parameters"
+    assert any(port.config_field == "ligand_parameters_path" for port in MinimizeTool.input_ports)
+    with pytest.raises(ValueError, match="not found"):
+        MinimizeConfig(complex_pdb_path=ligand, ligand_path=ligand, ligand_parameters_path=tmp_path / "missing.json")
