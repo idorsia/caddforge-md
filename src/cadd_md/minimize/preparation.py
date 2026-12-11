@@ -214,17 +214,30 @@ def _automatic(
                 component_dir / "component.mol2",
                 component_dir / "component.frcmod",
             )
-            evidence = parameterize_gaff2(
-                inputs.molecules[i],
-                sdf_path=component_dir / "authoritative.sdf",
-                mol2_path=mol2,
-                frcmod_path=frcmod,
-                residue_name=residue.name,
-                run=CommandRunner(component_dir / "commands", summary, summary_path),
-                ac_path=component_dir / "commands" / "antechamber" / "ANTECHAMBER_AC.AC",
-                parmchk_forcefield="gaff2",
-                charge_reports=summary.setdefault("charge_validation", []),
-            )
+            if config.ligand_parameters_path is not None and i == inputs.ligand_residue_index:
+                from cadd_md.ligand_parameters.core import apply_ligand_parameters
+
+                mol2, frcmod, evidence = apply_ligand_parameters(
+                    config.ligand_parameters_path,
+                    inputs.molecules[i],
+                    component_dir,
+                    residue_name=residue.name,
+                )
+                summary["physical_model"]["charges"] = (
+                    "AM1-BCC (supplied by md/ligand-parameters; charges from the parameter conformer)"
+                )
+            else:
+                evidence = parameterize_gaff2(
+                    inputs.molecules[i],
+                    sdf_path=component_dir / "authoritative.sdf",
+                    mol2_path=mol2,
+                    frcmod_path=frcmod,
+                    residue_name=residue.name,
+                    run=CommandRunner(component_dir / "commands", summary, summary_path),
+                    ac_path=component_dir / "commands" / "antechamber" / "ANTECHAMBER_AC.AC",
+                    parmchk_forcefield="gaff2",
+                    charge_reports=summary.setdefault("charge_validation", []),
+                )
             if "ATTN" in frcmod.read_text():
                 raise ValueError(
                     f"Component residue {i} has unresolved GAFF2 parameters; "
@@ -334,6 +347,7 @@ def prepare_complex(config: MinimizeConfig, directory: Path) -> PreparedComplex:
             for path in (
                 config.complex_pdb_path or config.protein_pdb_path,
                 config.ligand_path,
+                *([config.ligand_parameters_path] if config.ligand_parameters_path else []),
             )
         }
         if config.amber_topology_path is None:

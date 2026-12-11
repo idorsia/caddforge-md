@@ -100,6 +100,15 @@ class MinimizeConfig(BaseConfig):
 
     complex_pdb_path: Path | None = None
     protein_pdb_path: Path | None = None
+    terminal_oxt: Literal["require", "reconstruct"] = Field(
+        default="require",
+        description=(
+            "require: a free C-terminus without OXT is a missing heavy atom and fails preparation. "
+            "reconstruct: place a missing OXT geometrically (planar carboxylate) on chain termini, "
+            "for example for predicted structures that omit it. Charged-terminal repair also normalizes "
+            "oxygen aliases and removes recognized terminal acid protons; edits are recorded in preparation/inputs."
+        ),
+    )
     ligand_path: Path
     lig_resname: str = "LIG"
     ligand_atom_map_path: Path | None = None
@@ -113,6 +122,15 @@ class MinimizeConfig(BaseConfig):
     amber_topology_path: Path | None = None
     amber_coordinates_path: Path | None = None
     amber_mapping_path: Path | None = None
+    ligand_parameters_path: Path | None = Field(
+        default=None,
+        description=(
+            "ligand_parameters.json from md/ligand-parameters: reuse its GAFF2/AM1-BCC parameters for the "
+            "target ligand instead of running antechamber. The pose must have the same ordered ligand "
+            "graph (atom order, elements, charges, bonds); its coordinates replace the parameter "
+            "conformer and the result is validated like generated parameters."
+        ),
+    )
     mode: MinimizeMode = "ligand_only"
     pocket_radius_angstrom: PositiveFinite = 5.0
     shell_radius_angstrom: PositiveFinite = 5.0
@@ -189,6 +207,18 @@ class MinimizeConfig(BaseConfig):
             raise ValueError(
                 "Metal-site parameterization requires prepared Amber input"
             )
+        if self.ligand_parameters_path is not None and self.amber_topology_path is not None:
+            raise ValueError(
+                "ligand_parameters_path applies to automatic preparation; prepared Amber input "
+                "already contains the ligand parameters"
+            )
+        if self.terminal_oxt == "reconstruct" and (
+            self.amber_topology_path is not None or self.protein_states_path is not None
+        ):
+            raise ValueError(
+                "terminal_oxt: reconstruct changes the input structure; it cannot be combined "
+                "with prepared Amber input or supplied protein-state records"
+            )
         indices = [c.residue_index for c in self.cofactors]
         if len(set(indices)) != len(indices):
             raise ValueError("Duplicate cofactor residue indices")
@@ -206,6 +236,7 @@ class MinimizeConfig(BaseConfig):
             "amber_topology_path",
             "amber_coordinates_path",
             "amber_mapping_path",
+            "ligand_parameters_path",
         ):
             value = getattr(self, name)
             if value is not None:

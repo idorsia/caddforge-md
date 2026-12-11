@@ -8,7 +8,7 @@ the former `caddforge` core distribution before installing renamed core and upda
 
 `caddforge-md` provides molecular dynamics workflows as plugins for CADDForge.
 
-MD 0.15.0 requires `caddforge-core>=0.24.0`, `caddforge-descriptors>=0.12.0`
+MD 0.16.0 requires `caddforge-core>=0.24.0`, `caddforge-descriptors>=0.12.0`
 and `caddforge-docking>=0.8.0`. Its GUI extra requires `caddforge-gui>=0.7.0`.
 
 ## Implemented Tools
@@ -22,7 +22,7 @@ and `caddforge-docking>=0.8.0`. Its GUI extra requires `caddforge-gui>=0.7.0`.
 - [`openbpmd`](#tool-openbpmd)
 - [`grand`](#tool-grand)
 - [`inducia`](#tool-inducia)
-- [`minimize`](#tool-minimize)
+- [`minimize`](#tool-minimize) (with [`ligand-parameters`](#reusing-ligand-parameters-md-ligand-parameters))
 
 ## Tool: `minimize`
 
@@ -75,6 +75,22 @@ the scientific workflow contains no scheduler-specific execution logic.
 Choose a fresh `run_directory` for each run; existing minimization outputs are
 preserved and cannot be overwritten by a new job.
 
+### Reusing ligand parameters (`md/ligand-parameters`)
+
+`md/ligand-parameters` generates GAFF2/AM1-BCC parameters for one ligand once and
+publishes `results/ligand_parameters/ligand_parameters.json`. Pass it as
+`ligand_parameters_path` to every `md/minimize` job of the same ligand to skip
+antechamber. The manifest is bound to the ordered ligand graph (atom order,
+elements, formal charges, bonds), so poses must be written with the same atom
+order. The pose coordinates replace the parameter conformer, and the result is
+validated like freshly generated parameters. All poses then share the charges of
+the parameterization conformer. See the MD guide in `caddforge-docs` for details.
+
+```bash
+caddforge show-config md ligand-parameters
+caddforge run md ligand-parameters --config ligand_parameters.yaml
+```
+
 ### Inputs and physical model
 
 Supply either `complex_pdb_path`, or `protein_pdb_path` plus a ligand pose in the
@@ -86,7 +102,14 @@ residue is selected by `lig_resname`, which must occur exactly once.
 
 Preparation preserves supplied atoms, protonation, ligand stereochemistry, and
 disulfides, adds only missing hydrogens, and rejects missing protein heavy atoms.
-Repair incomplete proteins upstream with `md/fix-structure`. Bare histidines need
+Repair incomplete proteins upstream with `md/fix-structure`. The one exception is
+opt-in: `terminal_oxt: reconstruct` places a missing chain-terminal `OXT`
+geometrically (planar carboxylate, reusing the `md/fix-structure` terminal repair),
+as structure predictors often omit it; the default `require` treats it as a missing
+heavy atom. The charged-terminal repair also normalizes terminal oxygen aliases
+and removes recognized terminal acid protons. The edit list and input and output
+checksums are in `preparation/inputs/terminal_oxt_repair.json`. The option cannot
+be combined with prepared Amber input or supplied protein-state records. Bare histidines need
 unambiguous hydrogen evidence or an explicit `residue_states` entry. Optional
 `protein_states_path` and `protein_links_path` must be provided together and match
 the input structure checksum. Covalent target ligands are rejected.

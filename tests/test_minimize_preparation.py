@@ -418,3 +418,62 @@ def test_missing_standard_protein_bond_rejected_without_pdb_conect(
         _validate_standard_protein_bonds(
             broken, prepared.structure, inputs, prepared.input_residue_indices
         )
+
+
+@pytest.mark.external
+def test_missing_terminal_oxt_is_rejected_or_reconstructed(tmp_path, ordinary_input):
+    """Predicted structures often omit OXT; reconstruction is explicit and recorded."""
+    structure = read_pdb(ordinary_input.complex_pdb_path)
+    protein = tmp_path / "no_oxt_protein.pdb"
+    dropped = {
+        a.identity.index for a in structure.atoms if a.identity.element == "H" or a.identity.name == "OXT"
+    }
+    structure.bonds = [(a, b, order) for a, b, order in structure.bonds if a not in dropped and b not in dropped]
+    keep = [
+        a.identity.index
+        for a in structure.atoms
+        if structure.residues[a.identity.residue_index].name != "LIG" and a.identity.index not in dropped
+    ]
+    assert any(structure.atoms[i].identity.name == "OXT" for i in dropped)
+    write_pdb_subset(structure, protein, keep)
+    rejected = MinimizeConfig(protein_pdb_path=protein, ligand_path=ordinary_input.ligand_path)
+    with pytest.raises(ValueError, match="heavy atom"):
+        prepare_complex(rejected, tmp_path / "rejected")
+    config = MinimizeConfig(
+        protein_pdb_path=protein, ligand_path=ordinary_input.ligand_path, terminal_oxt="reconstruct"
+    )
+    prepared = prepare_complex(config, tmp_path / "reconstructed")
+    record = json.loads((tmp_path / "reconstructed" / "inputs" / "terminal_oxt_repair.json").read_text())
+    assert record["source_sha256"] == sha256_file(protein)
+    assert record["reconstructed_oxt"]
+    names = {a.identity.name for a in prepared.structure.atoms}
+    assert "OXT" in names
+    with pytest.raises(ValueError, match="cannot be combined"):
+        MinimizeConfig(
+            protein_pdb_path=protein,
+            ligand_path=ordinary_input.ligand_path,
+            terminal_oxt="reconstruct",
+            protein_states_path=protein,
+            protein_links_path=protein,
+        )
+
+
+def test_terminal_oxt_repair_records_alias_and_proton_removal(tmp_path):
+    from cadd_md.minimize.inputs import _reconstruct_terminal_oxt
+
+    source = tmp_path / "protonated.pdb"
+    source.write_text(
+        "ATOM      1   CA ALA A   1       0.000   0.000   0.000  1.00  0.00           C\n"
+        "ATOM      2    C ALA A   1       1.500   0.000   0.000  1.00  0.00           C\n"
+        "ATOM      3  OT1 ALA A   1       2.000   1.000   0.000  1.00  0.00           O\n"
+        "ATOM      4  OT2 ALA A   1       2.000  -1.000   0.000  1.00  0.00           O\n"
+        "ATOM      5  HXT ALA A   1       3.000  -1.000   0.000  1.00  0.00           H\n"
+        "TER\nEND\n"
+    )
+    repaired = _reconstruct_terminal_oxt(source, tmp_path)
+    record = json.loads((tmp_path / "terminal_oxt_repair.json").read_text())
+    assert record["source_sha256"] == sha256_file(source)
+    assert record["output_sha256"] == sha256_file(repaired)
+    assert not record["reconstructed_oxt"]
+    assert {item["from"]: item["to"] for item in record["renamed_terminal_oxygens"]} == {"OT1": "O", "OT2": "OXT"}
+    assert record["deprotonated_termini"][0]["removed_protons"] == ["HXT"]

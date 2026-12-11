@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from caddforge.core import ArtifactKind, InputPort, OutputPort, SplitContract, ToolPlugin
+from caddforge.core import ArtifactKind, InputCompressionPolicy, InputPort, OutputPort, SplitContract, ToolPlugin
 
 from .center_and_align.workflow import CenterAndAlignConfig, CenterAndAlignWorkflow
+from .cluster_complexes import ClusterComplexesConfig, ClusterComplexesWorkflow
 from .cluster_representative.workflow import ClusterRepresentativeConfig, ClusterRepresentativeWorkflow
 from .extract_frames.workflow import ExtractFramesConfig, ExtractFramesWorkflow
 from .grand.workflow import GrandConfig, GrandWorkflow
@@ -14,6 +15,7 @@ from .fix_structure.workflow import FixStructureConfig, FixStructureWorkflow
 from .plain_md.workflow import PlainMDConfig, PlainMDWorkflow
 from .trajectory_analysis import TrajectoryAnalysisConfig, TrajectoryAnalysisWorkflow
 from .minimize import MinimizeConfig, MinimizeWorkflow
+from .ligand_parameters import LigandParametersConfig, LigandParametersWorkflow
 from .gamd import GaMDConfig, GaMDWorkflow
 from .gamd.analysis_workflow import GaMDAnalysisConfig, GaMDAnalysisWorkflow
 from .gamd.resume import RESUME_SPEC
@@ -92,6 +94,7 @@ class MinimizeTool(ToolPlugin):
         InputPort("amber_topology", ArtifactKind.FILE, "amber_topology_path", required=False),
         InputPort("amber_coordinates", ArtifactKind.FILE, "amber_coordinates_path", required=False),
         InputPort("amber_mapping", ArtifactKind.FILE, "amber_mapping_path", required=False),
+        InputPort("ligand_parameters", ArtifactKind.FILE, "ligand_parameters_path", required=False),
     )
     output_ports = (
         OutputPort("complex", ArtifactKind.COMPLEX_STRUCTURE, "minimized_complex"),
@@ -115,6 +118,23 @@ class MinimizeTool(ToolPlugin):
         OutputPort("receptor_protein_links", ArtifactKind.FILE, "receptor_protein_links"),
         OutputPort("iteration_trace", ArtifactKind.FILE, "iteration_trace", required=False),
         OutputPort("output_dir", ArtifactKind.DIRECTORY, "output_dir"),
+    )
+
+
+class LigandParametersTool(ToolPlugin):
+    """GAFF2/AM1-BCC parameters of one ligand, reusable by md/minimize for all its poses."""
+
+    section = "md"
+    name = "ligand-parameters"
+    config_cls = LigandParametersConfig
+    workflow_cls = LigandParametersWorkflow
+    input_ports = (InputPort("ligand", ArtifactKind.MOLECULE_COLLECTION, "ligand_path"),)
+    output_ports = (
+        OutputPort("ligand_parameters", ArtifactKind.FILE, "ligand_parameters",
+                   description="ligand_parameters.json for md/minimize ligand_parameters_path."),
+        OutputPort("mol2", ArtifactKind.FILE, "mol2"),
+        OutputPort("frcmod", ArtifactKind.FILE, "frcmod"),
+        OutputPort("result_record", ArtifactKind.FILE, "result_record"),
     )
 
 
@@ -315,6 +335,41 @@ class ClusterRepresentativeTool(ToolPlugin):
                    path_collection_column="protein_structure", required=False),
         OutputPort("ligands", ArtifactKind.POSE_COLLECTION, "representatives_csv",
                    path_collection_column="ligand_sdf", required=False),
+    )
+
+
+class ClusterComplexesTool(ToolPlugin):
+    """Joint receptor-ligand clustering of pose manifests from any producer."""
+
+    section = "md"
+    name = "cluster-complexes"
+    config_cls = ClusterComplexesConfig
+    workflow_cls = ClusterComplexesWorkflow
+    input_ports = (
+        InputPort(
+            "pose_manifest",
+            ArtifactKind.POSE_MANIFEST,
+            "pose_manifest_paths",
+            description="Pose manifest(s) with pose_file, source_record_index and receptor_file.",
+            # Relative paths resolve against the manifest's own directory, so the
+            # manifest must be read in place (gzip is handled by the tool).
+            compression=InputCompressionPolicy.NATIVE,
+        ),
+    )
+    output_ports = (
+        OutputPort("representatives", ArtifactKind.POSE_MANIFEST, "representatives_manifest"),
+        OutputPort("membership", ArtifactKind.TABULAR_SCORES, "membership"),
+        OutputPort("clusters", ArtifactKind.TABULAR_SCORES, "clusters"),
+        OutputPort("pockets", ArtifactKind.FILE, "pockets"),
+        OutputPort("pairwise_metrics", ArtifactKind.FILE, "pairwise_metrics", required=False),
+        OutputPort("result_record", ArtifactKind.FILE, "result_record"),
+        OutputPort("complexes", ArtifactKind.COMPLEX_STRUCTURE, "representatives_manifest",
+                   path_collection_column="complex_file", required=False),
+        OutputPort("proteins", ArtifactKind.PROTEIN_STRUCTURE, "representatives_manifest",
+                   path_collection_column="receptor_file"),
+        OutputPort("ligands", ArtifactKind.POSE_COLLECTION, "representatives_manifest",
+                   path_collection_column="pose_file"),
+        OutputPort("output_dir", ArtifactKind.DIRECTORY, "output_dir"),
     )
 
 
