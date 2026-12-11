@@ -8,7 +8,7 @@ the former `caddforge` core distribution before installing renamed core and upda
 
 `caddforge-md` provides molecular dynamics workflows as plugins for CADDForge.
 
-MD 0.15.0 requires `caddforge-core>=0.24.0`, `caddforge-descriptors>=0.12.0`
+MD 0.16.0 requires `caddforge-core>=0.24.0`, `caddforge-descriptors>=0.12.0`
 and `caddforge-docking>=0.8.0`. Its GUI extra requires `caddforge-gui>=0.7.0`.
 
 ## Implemented Tools
