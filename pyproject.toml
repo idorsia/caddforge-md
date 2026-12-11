@@ -20,7 +20,7 @@ dependencies = [
   "scikit-learn>=1.1.0",
   "scipy>=1.11",
 ]
-version = "0.15.0"
+version = "0.16.0"
 authors = [
   { name = "Manuel Sellner", email = "manuel.sellner@idorsia.com" },
   { name = "Christoph Sager", email = "christoph.sager@idorsia.com" },

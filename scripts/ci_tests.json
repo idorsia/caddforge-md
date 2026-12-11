@@ -8,6 +8,7 @@
     "tests/test_plain_md_workflow.py",
     "tests/test_plain_md_repeats.py",
     "tests/test_cluster_representative_workflow.py",
+    "tests/test_cluster_complexes.py",
     "tests/test_grand_config.py",
     "tests/test_grand_tool_plugin.py",
     "tests/test_inducia_config.py",
