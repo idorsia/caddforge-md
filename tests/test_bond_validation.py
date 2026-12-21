@@ -260,6 +260,39 @@ def test_validation_preserves_existing_amber_parameters(tmp_path, monkeypatch, s
         )
 
 
+@pytest.mark.external
+def test_disulfide_preparation_specifies_the_bond_exactly_once(tmp_path):
+    """A disulfide must be specified exactly once: LEaP aborts on duplicates.
+
+    Prepared proteins carry the validated links as CONECT records and tleap's
+    loadpdb honors them; an explicit ``bond`` command for the same SG-SG pair
+    is a duplicate bond specification that fails the topology build.
+    """
+    import parmed
+    from cadd_md.minimize.config import MinimizeConfig
+    from cadd_md.minimize.preparation import prepare_complex
+    from test_openbpmd_real_preparation import generated_input
+
+    complex_path, ligand_path, _ = generated_input(
+        tmp_path, state="CYX", contacting=True, ligand_smiles="CCO"
+    )
+    config = MinimizeConfig(complex_pdb_path=complex_path, ligand_path=ligand_path)
+    prepared = tmp_path / "prepared"
+    prepare_complex(config, prepared)
+
+    leap = (prepared / "leap.in").read_text()
+    assert not [
+        line for line in leap.splitlines()
+        if line.startswith("bond ") and ".SG " in line
+    ], "explicit SG-SG bond commands duplicate the serialized CONECT records"
+    topology = parmed.load_file(str(prepared / "physical.prmtop"))
+    sulfur_bonds = [
+        bond for bond in topology.bonds
+        if bond.atom1.name == "SG" and bond.atom2.name == "SG"
+    ]
+    assert len(sulfur_bonds) == 1, "the disulfide must exist exactly once in the topology"
+
+
 def test_aromatic_code_ten_and_explicit_amide_token(tmp_path):
     molecule, mol2, ac = amber_pair(tmp_path, "c1ccccc1", {(0, 1): 10})
     assert (

@@ -192,11 +192,26 @@ def _automatic(
         "set default PBRadii mbondi2",
         f"PROT = loadpdb {leap_path(protein_output)}",
     ]
+    output_structure = read_pdb(protein_output)
     protein_keys = {
         (r.chain_id, r.number, r.insertion_code): i + 1
-        for i, r in enumerate(read_pdb(protein_output).residues)
+        for i, r in enumerate(output_structure.residues)
+    }
+    # tleap's loadpdb honors the PDB's CONECT records, and an explicit ``bond``
+    # command for the same atom pair is then a duplicate bond specification that
+    # aborts LEaP. Only request bonds the loaded file does not already carry.
+    output_atoms = {
+        (residue_key(output_structure.residues[a.identity.residue_index]), a.identity.name): a
+        for a in output_structure.atoms
+    }
+    serialized_bonds = {
+        frozenset((first, second)) for first, second, _ in output_structure.bonds
     }
     for link in links.links:
+        first_atom = output_atoms[link.first.key()]
+        second_atom = output_atoms[link.second.key()]
+        if frozenset((first_atom.identity.index, second_atom.identity.index)) in serialized_bonds:
+            continue
         a, b = link.first.residue, link.second.residue
         first = protein_keys[(a.chain_id, a.number, a.insertion_code)]
         second = protein_keys[(b.chain_id, b.number, b.insertion_code)]
