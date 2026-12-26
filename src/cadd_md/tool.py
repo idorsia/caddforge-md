@@ -491,4 +491,4 @@ if find_spec("caddforge.host") is not None and hasattr(import_module("caddforge.
 
     from .requirements import describe_only
 
-    describe_only(GaMDTool, GaMDAnalysisTool, OpenBPMDTool, PlainMDTool, TrajectoryAnalysisTool)
+    describe_only(ClusterComplexesTool, LigandParametersTool, GaMDTool, GaMDAnalysisTool, OpenBPMDTool, PlainMDTool, TrajectoryAnalysisTool)

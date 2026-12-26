@@ -150,7 +150,7 @@ class Campaign:
             "pose_id": pose_id,
             "ligand_id": "benzoate",
             "microstate_id": "benzoate_m1",
-            "source": "fold/predict",
+            "source": "structure/predict",
             "engine": "openfold3",
             "seed": "1",
             "qc_class": "plausible",
@@ -373,7 +373,7 @@ def test_ligand_displacement_separates_and_medoid_is_central(make_config, campai
     summary = {row["cluster_id"]: row for row in rows(result.paths["clusters"])}
     big = summary[clusters["close0"]]
     assert big["representative_pose_id"] == "close1"
-    assert json.loads(big["support"]) == {"engine": {"openfold3": 3}, "seed": {"1": 3}, "source": {"fold/predict": 3}}
+    assert json.loads(big["support"]) == {"engine": {"openfold3": 3}, "seed": {"1": 3}, "source": {"structure/predict": 3}}
     pairs = list(csv.DictReader(__import__("gzip").open(result.paths["pairwise_metrics"], "rt")))
     assert len(pairs) == 6
 

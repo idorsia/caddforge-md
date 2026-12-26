@@ -20,12 +20,14 @@ def test_all_profiles(client):
         for tool in client.call("catalog")["tools"]
         if tool["id"].startswith("md/")
     }
-    assert len(tools) == 12
+    assert len(tools) == 14
     for name, tool in tools.items():
         requirements = Requirements.model_validate(tool["spec"]["requirements"])
         assert requirements.planning is not None and requirements.local
         assert requirements.local == requirements.allocated
         if name in {
+            "md/cluster-complexes",
+            "md/ligand-parameters",
             "md/gamd",
             "md/gamd-analysis",
             "md/openbpmd",
@@ -190,3 +192,11 @@ def test_cuda_check_uses_target_runtime(monkeypatch, tmp_path):
     assert readiness(gate, "allocated").status == "unknown"
     helper.write_text("#!/bin/sh\nexit 1\n")
     assert readiness(gate, "local").status == "blocked"
+
+
+def test_reuse_requires_a_complete_local_bundle():
+    from cadd_md.tool import MinimizeTool
+
+    assert "ligand_parameters" in {port.name for port in MinimizeTool.input_ports}
+    assert "ligand_parameters" not in {port.name for port in MinimizeTool.host_input_ports}
+    assert "ligand_parameters_path" not in MinimizeTool.host_spec.editable
