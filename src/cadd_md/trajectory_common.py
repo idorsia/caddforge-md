@@ -140,7 +140,7 @@ def load_selected_trajectory(topology_path: Path | Any, trajectory_path: Path, s
     restore_time(trajectory, trajectory_path)
     # CHARMM stores the integration step in float32. Bound cutoff error
     # by duration, independent of the absolute start of the trajectory.
-    tolerance = (selection.last_ns or 0) * 1000 * np.finfo(np.float32).eps if trajectory_path.suffix.lower() == ".dcd" else 0.0
+    tolerance = (selection.last_ns or 0) * 1000 * float(np.finfo(np.float32).eps) if trajectory_path.suffix.lower() == ".dcd" else 0.0
     indices = resolve_frame_indices(selection, trajectory.time, int(trajectory.n_frames), tolerance_ps=tolerance)
     selected = trajectory[indices]
     times_ps = [float(trajectory.time[index]) for index in indices]

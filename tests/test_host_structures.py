@@ -456,3 +456,44 @@ def test_dcd_window_and_unknown_time(tmp_path, spacing):
                 )
         elif not spacing:
             assert subset["representative_time_ns"] is None
+
+
+def test_long_dcd_preserves_window_and_rejects_xtc_collapse(tmp_path):
+    import struct
+    from cadd_md.center_and_align.workflow import (
+        CenterAndAlignConfig,
+        CenterAndAlignWorkflow,
+    )
+    from cadd_md.extract_frames.workflow import (
+        ExtractFramesConfig,
+        ExtractFramesWorkflow,
+    )
+
+    pdb, source = sample(tmp_path, "dcd")
+    data = bytearray(source.read_bytes())
+    struct.pack_into("=ii", data, 12, 100000000, 1)
+    source.write_bytes(data)
+    inputs = dict(topology_path=pdb, trajectory_path=source)
+    config = ExtractFramesConfig(**inputs, last_ns=0.000002, extract_selection="all")
+    result = ExtractFramesWorkflow(config)._process_frames(tmp_path)
+    assert result["original_frame_indices"] == [1, 2]
+    config.output_trajectory_filename = "bad.xtc"
+    with pytest.raises(ValueError, match="XTC precision"):
+        ExtractFramesWorkflow(config)._process_frames(tmp_path)
+    center = CenterAndAlignWorkflow(CenterAndAlignConfig(**inputs))
+    with pytest.raises(ValueError, match="XTC precision"):
+        center._process_trajectory(tmp_path / "bad.xtc", tmp_path / "out.pdb")
+    struct.pack_into("=i", data, 16, 0)
+    source.write_bytes(data)
+    with pytest.raises(ValueError, match="Unknown DCD"):
+        center._process_trajectory(tmp_path / "bad.dcd", tmp_path / "out.pdb")
+
+
+def test_fractional_xtc_epoch_is_regular_at_storage_precision():
+    from types import SimpleNamespace
+    from cadd_md.frame_clock import converted_clock
+
+    clock = converted_clock(
+        [SimpleNamespace(time=np.float32(2.666 + 1.5 * i)) for i in range(6)]
+    )
+    assert clock["dt"] == pytest.approx(1.5)

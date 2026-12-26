@@ -259,6 +259,10 @@ class CenterAndAlignWorkflow(Workflow):
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError("center-and-align requires MDAnalysis in the runtime environment.") from exc
 
+        if self.config.trajectory_path.suffix.lower() == ".dcd":
+            from cadd_md.frame_clock import validate_dcd_conversion
+
+            validate_dcd_conversion(self.config.trajectory_path, to_xtc=output_trajectory.suffix.lower() == ".xtc")
         ref_align = self._build_reference_alignment(mda, trans) if self.config.align_selection else None
 
         universe = mda.Universe(str(self.config.topology_path), str(self.config.trajectory_path))

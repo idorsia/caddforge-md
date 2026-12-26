@@ -33,6 +33,32 @@ def _verify_size(dcd: Any, path: Path) -> None:
         raise ValueError("DCD frame count or file size disagrees with header")
 
 
+def validate_dcd_conversion(path: Path, *, to_xtc: bool) -> None:
+    """Reject missing time or a lossy clock before transforming coordinates."""
+    from MDAnalysis.lib.formats.libdcd import DCDFile
+    from MDAnalysis.units import convert
+    import numpy as np
+
+    with DCDFile(str(path)) as source:
+        _verify_size(source, path)
+        header = source.header
+        delta = convert(header["delta"], "AKMA", "ps")
+        if header["nsavc"] <= 0 or not math.isfinite(delta) or delta <= 0:
+            raise ValueError("Unknown DCD frame spacing")
+        if to_xtc:
+            previous = -math.inf
+            for i in range(source.n_frames):
+                step = header["istart"] + i * header["nsavc"]
+                time = np.float32(step * delta)
+                if (
+                    not np.isfinite(time)
+                    or time <= previous
+                    or not -(2**31) <= step < 2**31
+                ):
+                    raise ValueError("XTC precision cannot preserve the DCD clock")
+                previous = time
+
+
 def restore_time(trajectory: Any, path: Path) -> None:
     """Recover CHARMM DCD time or mark an absent clock explicitly."""
     if path.suffix.lower() != ".dcd":
@@ -60,6 +86,10 @@ def restore_time(trajectory: Any, path: Path) -> None:
 
 def save_selection(path: Path, trajectory: Any, source: Path, selection: Any) -> None:
     """Keep strided DCD clocks and cells when writing standalone selections."""
+    if path.suffix.lower() == ".xtc" and source.suffix.lower() == ".dcd":
+        steps = selected_steps(source, selection)
+        write_selected_xtc(path, trajectory, steps)
+        return
     if path.suffix.lower() != ".dcd":
         trajectory.save(str(path))
         return
@@ -115,7 +145,7 @@ def converted_clock(reader: Any) -> dict[str, float | int]:
 
     if len(reader) < 2:
         raise ValueError("DCD conversion needs a measurable time interval")
-    first, last = reader[0].time, reader[-1].time
+    first, last = float(reader[0].time), float(reader[-1].time)
     dt = (last - first) / (len(reader) - 1)
     if not math.isfinite(first) or not math.isfinite(dt) or dt <= 0:
         raise ValueError("DCD conversion requires increasing time")
@@ -128,10 +158,18 @@ def converted_clock(reader: Any) -> dict[str, float | int]:
     for index, ts in enumerate(reader):
         # Only accept timestamps recoverable at the recorded XTC precision.
         expected = (index + float(ratio)) * dt
+        # Each endpoint and the observed time have half-ULP uncertainty.
+        fraction = index / (len(reader) - 1)
+        error = 0.5 * (
+            (1 - fraction) * abs(float(np.spacing(np.float32(first))))
+            + fraction * abs(float(np.spacing(np.float32(last))))
+            + abs(float(np.spacing(np.float32(ts.time))))
+        )
         if (
             not previous < ts.time
             or not math.isfinite(ts.time)
-            or np.float32(expected) != np.float32(ts.time)
+            or abs(expected - float(ts.time)) >= error
+            and np.float32(expected) != np.float32(ts.time)
         ):
             raise ValueError("Irregular clock cannot be represented in DCD")
         previous = ts.time
