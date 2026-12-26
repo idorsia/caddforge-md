@@ -1,15 +1,15 @@
 # CADDForge MD Plugin
 
 Install this plugin with `python -m pip install caddforge-md`. It depends directly
-on `caddforge-core>=0.24.0`; Python imports and CLI commands still use `caddforge`.
+on `caddforge-core>=0.27.0`; Python imports and CLI commands still use `caddforge`.
 For the complete public toolbox, including user-facing extras, install
 `python -m pip install caddforge`. When migrating an existing environment, uninstall
 the former `caddforge` core distribution before installing renamed core and updated plugins.
 
 `caddforge-md` provides molecular dynamics workflows as plugins for CADDForge.
 
-MD 0.16.0 requires `caddforge-core>=0.24.0`, `caddforge-descriptors>=0.12.0`
-and `caddforge-docking>=0.8.0`. Its GUI extra requires `caddforge-gui>=0.7.0`.
+MD 0.16.0 requires `caddforge-core>=0.27.0`, `caddforge-descriptors>=0.15.0`
+and `caddforge-docking>=0.9.0`. Its GUI extra requires `caddforge-gui>=0.12.0`.
 
 ## Implemented Tools
 - [`fix-structure`](#tool-fix-structure)
@@ -157,7 +157,7 @@ evidence. The shared validator checks mapped atoms, coordinates, atom types,
 connectivity (including hydrogen attachments), and total formal charge against
 the authoritative ligand. A missing or inconsistent AC file fails preparation.
 
-#### AM1-BCC repeatability check (unreleased)
+#### AM1-BCC repeatability check
 
 With the MD wheel installed and one AmberTools installation first on PATH, run
 `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python scripts/qualify_charges.py NEW_DIRECTORY`.
@@ -395,7 +395,7 @@ Required missing, malformed or mismatched records fail preparation and retain re
 evidence. Publication verifies the persistent copies before exposing result paths.
 Standalone repairs without recognized protein do not fabricate protein records;
 automatic MD preparation still requires the pair and reports why it is unavailable.
-These artifact-contract checks are included in MD 0.15.0.
+These artifact-contract checks are included in MD 0.16.0.
 
 Checkpoint or prebuilt Amber starts, existing chemistry records/mappings and conflicting
 hydrogen/custom-script settings disable automatic repair with an explanation. No
@@ -1024,7 +1024,7 @@ caddforge run md gamd --config examples/gamd/complex.yaml
 Install the `gamd` extra plus AmberTools. `production_ns` is required;
 `repeats` and `seed` control independent runs. See the [protocol, examples,
 restart contract and scientific qualification limits](examples/gamd/README.md).
-GaMD is included in MD 0.15.0 and bundle 0.25.0 with core 0.24.0.
+GaMD is included in MD 0.16.0 and bundle 0.30.0 with core 0.27.0.
 Implementation tests do not establish target-system convergence or quantitative
 free-energy accuracy.
 
@@ -1032,7 +1032,7 @@ free-energy accuracy.
 ### GaMD workbench setup, monitoring and analysis
 
 The workbench exposes **GaMD** (`md/gamd`) and the independent **GaMD analysis**
-(`md/gamd-analysis`) tool. Use core 0.24.0, MD 0.15.0 and GUI 0.7.0 in matching
+(`md/gamd-analysis`) tool. Use core 0.27.0, MD 0.16.0 and GUI 0.12.0 in matching
 controller and worker installations. Existing CLI/Python
 `md/gamd` configurations, including `mode: analyze`, remain supported.
 
@@ -1277,7 +1277,7 @@ For each run, artifacts are written under `runs/<date>/<job-id>/`:
     `output_dir` as pipeline-ready result paths
 - `stdout.log` / `stderr.log`: command and runtime logs
 
-Repeat jobs in MD 0.15.0 use core's shared execution graph.
+Repeat jobs in MD 0.16.0 use core's shared execution graph.
 Slurm submits all children and an explicit all-done finalizer; local execution
 uses one serial, optionally detached coordinator. Parent results are published
 without requiring a status query.
@@ -2297,7 +2297,7 @@ and `pypi` environment before pushing release tags. Runtime CADDForge
 dependencies must already be available publicly; publish core first,
 and publish docking/descriptors before MD.
 
-## Host v1 structures and trajectory alignment (unreleased)
+## Host v1 structures and trajectory alignment
 
 Fix Structure accepts one PDB model and installed OpenMM XML names such as
 `amber14-all.xml`. Custom XML stays in trusted standalone runs. Use the verified
@@ -2327,7 +2327,7 @@ increasing timestamps. The DCD indexing clock encodes physical frame times and
 may differ from the original integration step counter. Keep the original XTC
 for simulation step provenance. DCD to XTC retains the header-derived steps.
 
-### Local method setup (unreleased)
+### Local method setup
 
 The Workbench uses the registered models for Center and Align, Extract Frames,
 Cluster Representatives, Minimize, GRAND and Inducia. Choose the matching
@@ -2364,7 +2364,7 @@ member and SHA-256 in the `representative_files` ZIP. The standalone complex
 in the response corresponds to rank one. Optional ligand SDF coordinates
 come from the separately declared `ligand_source_atoms` and `ligand_source_frame`.
 
-### MD readiness profiles (unreleased)
+### MD readiness profiles
 
 The Host v1 `readiness` operation accepts `tool` and `target`. Check `planning`
 and `local` separately. Only a probe performed on the allocated worker can
@@ -2406,7 +2406,7 @@ Explicit ligand maps require a complex and template checksum and nonempty,
 one-to-one pairs of PDB serials and zero-based template indices. The worker
 also checks actual heavy-atom coverage, elemental identity and connectivity.
 
-### Trajectory clocks (unreleased)
+### Trajectory clocks
 
 For CHARMM DCD input, extraction and clustering use the recorded integration
 step, initial step and saving interval. A 5 ps window ending at 15 ps includes
