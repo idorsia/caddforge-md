@@ -95,7 +95,10 @@ def save_selection(path: Path, trajectory: Any, source: Path, selection: Any) ->
         return
     import MDAnalysis as mda
 
-    if not selection.known_clock:
+    if (
+        not selection.known_clock
+        or selection.original_indices[1] < selection.original_indices[0]
+    ):
         # Preserve missing time instead of substituting the writer's default 1 ps.
         clock = dict(dt=0.0, istart=0, nsavc=1)
     elif source.suffix.lower() == ".dcd":
@@ -103,8 +106,6 @@ def save_selection(path: Path, trajectory: Any, source: Path, selection: Any) ->
             clock = dcd_clock(reader)
         first, second = selection.original_indices[:2]
         stride = second - first
-        if stride <= 0:
-            raise ValueError("DCD output requires increasing frames")
         clock["istart"] += first * clock["nsavc"]
         clock["nsavc"] *= stride
         clock["dt"] *= stride
@@ -149,30 +150,30 @@ def converted_clock(reader: Any) -> dict[str, float | int]:
     dt = (last - first) / (len(reader) - 1)
     if not math.isfinite(first) or not math.isfinite(dt) or dt <= 0:
         raise ValueError("DCD conversion requires increasing time")
-    ratio = Fraction(float(first / dt)).limit_denominator(1000000)
-    if abs(ratio.numerator) + ratio.denominator * (len(reader) - 1) >= 2**31:
-        raise ValueError("DCD clock exceeds integer range")
     import numpy as np
 
+    # The observed endpoint slope alone may be perturbed by rounding.
+    # A regular clock must admit a single origin for all observations.
+    lower, upper = -math.inf, math.inf
     previous = -math.inf
     for index, ts in enumerate(reader):
-        # Only accept timestamps recoverable at the recorded XTC precision.
-        expected = (index + float(ratio)) * dt
-        # Each endpoint and the observed time have half-ULP uncertainty.
-        fraction = index / (len(reader) - 1)
-        error = 0.5 * (
-            (1 - fraction) * abs(float(np.spacing(np.float32(first))))
-            + fraction * abs(float(np.spacing(np.float32(last))))
-            + abs(float(np.spacing(np.float32(ts.time))))
-        )
-        if (
-            not previous < ts.time
-            or not math.isfinite(ts.time)
-            or abs(expected - float(ts.time)) >= error
-            and np.float32(expected) != np.float32(ts.time)
-        ):
+        value = np.float32(ts.time)
+        if not np.isfinite(value) or not previous < value:
             raise ValueError("Irregular clock cannot be represented in DCD")
-        previous = ts.time
+        below = float(np.nextafter(value, np.float32(-np.inf)))
+        above = float(np.nextafter(value, np.float32(np.inf)))
+        lower = max(lower, (below + float(value)) / 2 - index * dt)
+        upper = min(upper, (above + float(value)) / 2 - index * dt)
+        previous = value
+    if lower >= upper:
+        raise ValueError("Irregular clock cannot be represented in DCD")
+    origin = first if lower < first < upper else (lower + upper) / 2
+    max_denominator = int((2**31 - 1) / (abs(origin / dt) + len(reader) - 1))
+    if max_denominator < 1:
+        raise ValueError("DCD clock exceeds integer range")
+    ratio = Fraction(origin / dt).limit_denominator(max_denominator)
+    if not lower < float(ratio) * dt < upper:
+        raise ValueError("Irregular or unrepresentable DCD clock")
     return dict(dt=dt, istart=ratio.numerator, nsavc=ratio.denominator)
 
 

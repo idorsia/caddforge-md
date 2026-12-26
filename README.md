@@ -2344,3 +2344,4 @@ When centering converts XTC to DCD, the frame map preserves the original
 simulation steps separately from the DCD indexing clock. Keep any replica
 manifest with the trajectory. A continuous indexing clock cannot establish
 physical continuity across replica boundaries.
+Reverse slices retain original frame order and times in the manifest. Their DCD files use zero spacing because the format requires a forward clock.

@@ -333,7 +333,13 @@ def test_truncated_conversion(tmp_path, source_fmt, target_fmt):
 
 @pytest.mark.parametrize(
     "offsets",
-    [[0.0, 0.0, 0.25], [0.0, 0.0625, 0.3125, 0.375], [0.0, 0.125, 0.125, 0.375]],
+    [
+        [x / 16 for x in (0, 1, 4, 5, 7)],
+        [x / 16 for x in (0, 1, 3, 5, 6, 9, 10)],
+        [0.0, 0.0, 0.25],
+        [0.0, 0.0625, 0.3125, 0.375],
+        [0.0, 0.125, 0.125, 0.375],
+    ],
 )
 def test_large_epoch_does_not_hide_irregular_intervals(offsets):
     from types import SimpleNamespace
