@@ -552,13 +552,18 @@ class GaMDWorkflow(Workflow):
             report_stage("preparation", summary=f"Preparing {self.role} inputs")
             logger.info("Starting %s preparation (replica index %s)", self.role, self.replica_index)
             prepared = prepare_system(preparation_config, work / "preparation", master)
-            if self.role == "pilot":
-                from .analysis import validate_cv_contract
-
-                validate_cv_contract(prepared.topology_path, self.config.analysis)
             from cadd_md.trajectory_metadata import topology_record
             atomic_json(work / "preparation/topology.json", topology_record(prepared.topology))
             paths["bonded_topology"] = work / "preparation/topology.json"
+            if self.role == "pilot" and self.config.analysis.cvs:
+                from .analysis import validate_cv_contract
+                from .connectivity import analysis_topology
+
+                validate_cv_contract(
+                    prepared.topology_path, self.config.analysis,
+                    topology=analysis_topology(prepared.topology_path, paths["bonded_topology"]),
+                    ligand_indices=prepared.summary.get("ligand_indices", []),
+                )
             runtime.publish()
             logger.info("Starting %s dynamics (replica index %s)", self.role, self.replica_index)
             if self.role == "pilot":
@@ -591,6 +596,7 @@ class GaMDWorkflow(Workflow):
                 for key, filename in {
                     "trajectory": record["trajectory"],
                     "topology": "topology.pdb",
+                    **({"analysis_topology": record["bonded_topology"]} if "bonded_topology" in record else {}),
                     "bias": "bias.csv",
                     "simulation_record": "simulation.json",
                     "physical_system": "production_system.xml",

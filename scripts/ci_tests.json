@@ -36,6 +36,7 @@
     "tests/test_release_metadata.py",
     "tests/test_ci_runner.py",
     "tests/test_gamd_config.py",
+    "tests/test_gamd_connectivity.py",
     "tests/test_gamd_checkpoints.py",
     "tests/test_gamd_science.py",
     "tests/test_gamd_analysis.py",
