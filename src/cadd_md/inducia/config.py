@@ -37,10 +37,15 @@ class ClashDetectionSettings(_SettingsModel):
     allowed_vdw_overlap_angstrom: float = Field(default=0.4, ge=0)
 
 
+def _installed(role: str, **kwargs: Any) -> dict[str, Any]:
+    """Identify worker-owned defaults in client forms without restricting native use."""
+    return {"x-caddforge-resource": {"role": role, "host_source": "the installed engine defaults"}, **kwargs}
+
+
 class GninaSettings(_SettingsModel):
     """Settings owned by Inducia and forwarded to gnina child jobs."""
 
-    gnina_executable: str = Field(default="gnina", min_length=1)
+    gnina_executable: str = Field(default="gnina", min_length=1, json_schema_extra=_installed("executable"))
     auto_flex_radius_angstrom: float = Field(default=3.5, gt=0)
     auto_max_flexible_residues: int = Field(default=12, ge=1)
     num_modes: int = Field(default=9, ge=1)
@@ -61,8 +66,8 @@ class GninaSettings(_SettingsModel):
         "metrorefine",
         "all",
     ] = "rescore"
-    cnn: str | None = None
-    cnn_model: Path | None = None
+    cnn: str | None = Field(default=None, json_schema_extra=_installed("engine resource"))
+    cnn_model: Path | None = Field(default=None, json_schema_extra=_installed("engine resource"))
     cpu: int | None = Field(default=None, ge=1)
     seed: int | None = Field(default=None, ge=0)
     add_hydrogens: Literal["on", "off"] | None = None
@@ -71,7 +76,7 @@ class GninaSettings(_SettingsModel):
     pose_sort_order: Literal["CNNscore", "CNNaffinity", "Energy"] = "CNNscore"
     autobox_add: float = Field(default=4.0, ge=0)
     autobox_extend: int | None = Field(default=None, ge=0)
-    extra_gnina_args: list[str] = Field(default_factory=list)
+    extra_gnina_args: list[str] = Field(default_factory=list, json_schema_extra=_installed("arguments", default=[]))
 
     @model_validator(mode="after")
     def _validate_settings(self) -> "GninaSettings":
@@ -138,7 +143,7 @@ class OpenBPMDSettings(_SettingsModel):
     max_input_complexes: int | None = Field(default=None, ge=1)
     ligand_net_charge: StrictInt | None = None
     solvent_padding_angstrom: float = Field(default=10.0, gt=0, allow_inf_nan=False)
-    openbpmd_script_path: Path | None = None
+    openbpmd_script_path: Path | None = Field(default=None, json_schema_extra=_installed("engine resource"))
     nreps: int = Field(default=10, ge=1)
     hill_height: float = Field(default=0.05, gt=0)
     deposit_interval_ps: float = Field(default=1.0, gt=0)

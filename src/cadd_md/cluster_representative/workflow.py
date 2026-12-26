@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from pydantic import Field, StrictInt, model_validator
 
+from caddforge.core.reporting import reported_workflow, report_stage
 from caddforge.config import BaseConfig
 from caddforge.core.compression import logical_suffix
 from caddforge.core.job import Job, JobStatus
@@ -181,6 +182,7 @@ class ClusterRepresentativeWorkflow(TrajectoryWorkflowMixin, Workflow):
         record_job(job, registry_path=self.config.registry_path)
         return job
 
+    @reported_workflow(__name__)
     def run(self, job: Job, context: RuntimeContext | None = None) -> Result:
         run_dir = (job.run_directory or self._default_run_directory(job.id)).resolve()
         context = context or context_from_job(job)
@@ -201,6 +203,8 @@ class ClusterRepresentativeWorkflow(TrajectoryWorkflowMixin, Workflow):
         try:
             if work_root != run_dir:
                 self._append_stdout_message(stdout_path, f"[cluster-representative] Using scratch work root: {work_root}")
+            report_stage("cluster_frames", summary="Cluster frames")
+            self._portable = "host_review" in job.metadata
             process_payload = self._process_clustering(output_work_dir)
             if output_work_dir != output_dir:
                 if output_dir.exists():
@@ -232,6 +236,9 @@ class ClusterRepresentativeWorkflow(TrajectoryWorkflowMixin, Workflow):
                 value = process_payload.get(optional_key)
                 if value:
                     paths[optional_key] = Path(value)
+            if self._portable:
+                paths["representative_files"] = output_dir / "representatives.zip"
+                paths["selection"] = output_dir / "selection.json"
             result_obj = Result(
                 job_id=job.id,
                 tool_name=self.tool_name,
@@ -245,7 +252,8 @@ class ClusterRepresentativeWorkflow(TrajectoryWorkflowMixin, Workflow):
                     "largest_cluster_size": int(process_payload["largest_cluster_size"]),
                     "largest_cluster_fraction": float(process_payload["largest_cluster_fraction"]),
                     "representative_original_frame_index": int(process_payload["representative_original_frame_index"]),
-                    "representative_time_ns": float(process_payload["representative_time_ns"]),
+                    **({"representative_time_ns": float(process_payload["representative_time_ns"])}
+                       if process_payload["representative_time_ns"] is not None else {}),
                 },
                 paths=paths,
                 extra={
@@ -302,6 +310,9 @@ class ClusterRepresentativeWorkflow(TrajectoryWorkflowMixin, Workflow):
             FrameSelection(last_ns=self.config.last_ns, frame_slice=self.config.frame_slice),
         )
         trajectory = selected.trajectory
+        if getattr(self, "_portable", False):
+            from cadd_md.frame_clock import selected_steps
+            steps = selected_steps(self.config.trajectory_path, selected)
         cluster_selection = self._cluster_selection()
         cluster_indices = trajectory.topology.select(cluster_selection)
         if len(cluster_indices) == 0:
@@ -338,7 +349,7 @@ class ClusterRepresentativeWorkflow(TrajectoryWorkflowMixin, Workflow):
                 "cluster_fraction": len(cluster.members) / int(trajectory.n_frames),
                 "representative_sliced_index": index,
                 "representative_original_frame_index": selected.original_indices[index],
-                "representative_time_ns": selected.original_times_ps[index] / 1000.0,
+                "representative_time_ns": selected.original_times_ps[index] / 1000.0 if selected.known_clock else None,
                 "complex_structure": complex_structure,
                 "protein_structure": "",
                 "ligand_sdf": "",
@@ -385,6 +396,29 @@ class ClusterRepresentativeWorkflow(TrajectoryWorkflowMixin, Workflow):
         for key in ("protein_structure", "ligand_sdf"):
             if first[key]:
                 payload[key] = first[key]
+        if getattr(self, "_portable", False):
+            from zipfile import ZipFile
+            from caddforge.core.filesystem import file_sha256
+
+            associations = []
+            with ZipFile(output_dir / "representatives.zip", "w") as bundle:
+                for row in rows:
+                    member = f"representative-{row['rank']}.pdb"
+                    bundle.write(row["complex_structure"], member)
+                    associations.append({
+                        "rank": row["rank"], "population": row["cluster_size"],
+                        "source_frame": row["representative_original_frame_index"],
+                        "time_ns": row["representative_time_ns"],
+                        "step": steps[row["representative_sliced_index"]],
+                        "member": member, "sha256": file_sha256(row["complex_structure"]),
+                    })
+            write_json(output_dir / "selection.json", {
+                "source_atoms": [int(i) for i in extract_indices],
+                "index_base": 0, "representatives": associations,
+                "cluster_atoms": cluster_indices.tolist(),
+                "ligand_source_atoms": ligand_indices.tolist() if ligand_indices is not None else [],
+                "ligand_source_frame": associations[0]["source_frame"] if ligand_indices is not None else None,
+            })
         self._write_representative_summaries(payload)
         return payload
 

@@ -67,7 +67,13 @@ jobs:
         shell: bash
         run: |-
           python -m pip --isolated install --index-url https://pypi.org/simple dist/*.whl
-          python -m pip --isolated install --index-url https://pypi.org/simple pytest packaging 'tomli; python_version < "3.11"' 'hypothesis' 'openmm'
+          python -m pip --isolated install --index-url https://pypi.org/simple pytest packaging 'tomli; python_version < "3.11"' 'hypothesis'
+          if ! python -c "from caddforge.host import Requirement; assert 'required_without_input' in Requirement.model_fields"; then
+            python -m pip --isolated install --force-reinstall --no-deps "git+https://github.com/idorsia/caddforge-core.git@04a99bb06a821a7f0c336ccdba1cc0d56c29ccdf"
+          fi
+          wheel=(dist/*.whl)
+          python -m pip --isolated install --index-url https://pypi.org/simple "${wheel[0]}[fix-structure,minimize,gamd]"
+          python -m pip --isolated install "git+https://github.com/idorsia/caddforge-gui.git@70e3155349fd0df8608a416317315292d075b493"
       - name: Test installed wheel outside the checkout
         env:
           MPLBACKEND: Agg

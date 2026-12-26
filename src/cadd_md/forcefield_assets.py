@@ -66,3 +66,27 @@ def input_fingerprint(config: RepairInputs) -> dict[str, str]:
         if Path(name).is_file():
             visit(Path(name))
     return {str(path): file_sha256(path) for path in sorted(seen)}
+
+
+def installed_forcefields(names: object) -> list[str]:
+    """Resolve Host XML selections exclusively through installed OpenMM metadata."""
+    from importlib.metadata import distribution
+
+    package = distribution("openmm")
+    root = Path(package.locate_file("openmm/app/data")).resolve()
+    allowed = {
+        str(entry)[len("openmm/app/data/"):]
+        for entry in package.files or ()
+        if str(entry).startswith("openmm/app/data/") and str(entry).endswith(".xml")
+    }
+    if not isinstance(names, list) or not names:
+        raise ValueError("Select bundled OpenMM XML files")
+    files = []
+    for name in names:
+        if not isinstance(name, str) or name not in allowed:
+            raise ValueError("Use bundled OpenMM XML names")
+        path = (root / name).resolve(strict=True)
+        if not path.is_relative_to(root):
+            raise ValueError("Invalid OpenMM asset")
+        files.append(str(path))
+    return files

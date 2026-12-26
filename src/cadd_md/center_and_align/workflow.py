@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from pydantic import Field, model_validator
 
+from caddforge.core.reporting import reported_workflow, report_stage
 from caddforge.config import BaseConfig
 from caddforge.core.job import Job, JobStatus
 from caddforge.core.job_registry import record_job, update_status
@@ -127,8 +128,9 @@ class CenterAndAlignWorkflow(Workflow):
     def _default_run_directory(self, job_id: str) -> Path:
         if self.config.run_directory:
             return Path(self.config.run_directory)
-        date_folder = datetime.now().astimezone().date().isoformat()
-        return Path("runs") / date_folder / job_id
+        from caddforge.core.execution import default_run_directory
+
+        return default_run_directory(Path("runs"), job_id)
 
     def prepare_job(self) -> Job:
         job_id = uuid4().hex
@@ -147,6 +149,7 @@ class CenterAndAlignWorkflow(Workflow):
         record_job(job, registry_path=self.config.registry_path)
         return job
 
+    @reported_workflow(__name__)
     def run(self, job: Job, context: RuntimeContext | None = None) -> Result:
         run_dir = (job.run_directory or self._default_run_directory(job.id)).resolve()
         context = context or context_from_job(job)
@@ -170,6 +173,8 @@ class CenterAndAlignWorkflow(Workflow):
 
             output_trajectory = output_work_dir / self._output_trajectory_filename()
             output_structure = output_work_dir / self._output_structure_filename()
+            self._publish_mapping = ("host_review" in job.metadata or "gui_contract_version" in job.metadata) and self.config.trajectory_path.suffix.lower() in {".xtc", ".dcd"} and output_trajectory.suffix.lower() in {".xtc", ".dcd"}
+            report_stage("transform_trajectory", summary="Transform trajectory")
             process_payload = self._process_trajectory(output_trajectory, output_structure)
 
             if output_work_dir != output_dir:
@@ -204,6 +209,8 @@ class CenterAndAlignWorkflow(Workflow):
                 paths={
                     "results_json": results_json,
                     "output_dir": output_dir,
+                    **({"atom_map": output_dir / "atom_map.json", "frames": output_dir / "frames.csv"}
+                       if self._publish_mapping else {}),
                     "output_trajectory": output_dir / output_trajectory.name,
                     "output_structure": output_dir / output_structure.name,
                     "stdout_log": stdout_path,
@@ -252,6 +259,10 @@ class CenterAndAlignWorkflow(Workflow):
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError("center-and-align requires MDAnalysis in the runtime environment.") from exc
 
+        if self.config.trajectory_path.suffix.lower() == ".dcd":
+            from cadd_md.frame_clock import validate_dcd_conversion
+
+            validate_dcd_conversion(self.config.trajectory_path, to_xtc=output_trajectory.suffix.lower() == ".xtc")
         ref_align = self._build_reference_alignment(mda, trans) if self.config.align_selection else None
 
         universe = mda.Universe(str(self.config.topology_path), str(self.config.trajectory_path))
@@ -266,14 +277,46 @@ class CenterAndAlignWorkflow(Workflow):
         if transformations:
             universe.trajectory.add_transformations(*transformations)
 
+        import numpy as np
+        from MDAnalysis.lib.formats.libmdaxdr import XTCFile
+        from cadd_md.frame_clock import converted_clock, dcd_clock, verify_xtc
+
+        source_format = self.config.trajectory_path.suffix.lower()
+        destination_format = output_trajectory.suffix.lower()
+        if destination_format == ".dcd" and source_format not in {".xtc", ".dcd"}:
+            raise ValueError("DCD output requires a verified DCD or XTC clock")
+        clock = {}
+        if source_format == ".dcd":
+            clock = dcd_clock(universe.trajectory)
+        if source_format == ".xtc":
+            verify_xtc(self.config.trajectory_path, len(universe.trajectory))
+            if destination_format == ".dcd":
+                clock = converted_clock(universe.trajectory)
+
         universe.trajectory[0]
         keep_atoms.write(str(output_structure))
-
         frames_processed = 0
-        with mda.Writer(str(output_trajectory), keep_atoms.n_atoms) as writer:
+        native_xtc = destination_format == ".xtc" and source_format in {".xtc", ".dcd"}
+        destination = XTCFile(str(output_trajectory), "w") if native_xtc else mda.Writer(
+            str(output_trajectory), keep_atoms.n_atoms, **(clock if destination_format == ".dcd" else {})
+        )
+        with destination as writer:
             for _ts in universe.trajectory:
-                writer.write(keep_atoms)
+                if not np.all(np.isfinite(keep_atoms.positions)):
+                    raise ValueError("Nonfinite coordinates")
+                if native_xtc:
+                    # MDAnalysis 2.9 XTCWriter replaces simulation steps with frame ordinals.
+                    box = _ts.triclinic_dimensions
+                    step = (clock["istart"] + frames_processed * clock["nsavc"]
+                            if clock else _ts.data["step"])
+                    cell = box / 10 if box is not None else np.zeros((3, 3), dtype=np.float32)
+                    writer.write(keep_atoms.positions / 10, cell, step, _ts.time, 1000.0)
+                else:
+                    writer.write(keep_atoms)
                 frames_processed += 1
+        if getattr(self, "_publish_mapping", False):
+            from .mapping import mapping
+            mapping(keep_atoms, output_structure, output_trajectory, universe.trajectory, clock, self.config)
         return {"frames_processed": frames_processed, "atoms_written": int(keep_atoms.n_atoms)}
 
     def _build_reference_alignment(self, mda: Any, trans: Any) -> Any:
@@ -407,6 +450,8 @@ class CenterAndAlignWorkflow(Workflow):
     def _copy_partial_output(self, source_dir: Path, target_dir: Path) -> bool:
         if not source_dir.exists() or not any(source_dir.rglob("*")):
             return False
+        if source_dir.resolve() == target_dir.resolve():
+            return True
         if target_dir.exists():
             shutil.rmtree(target_dir, ignore_errors=True)
         try:

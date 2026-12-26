@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from pydantic import Field, model_validator
 
+from caddforge.core.reporting import reported_workflow, report_stage
 from caddforge.config import BaseConfig
 from caddforge.core.compression import logical_suffix
 from caddforge.core.job import Job, JobStatus
@@ -175,6 +176,7 @@ class ExtractFramesWorkflow(TrajectoryWorkflowMixin, Workflow):
         record_job(job, registry_path=self.config.registry_path)
         return job
 
+    @reported_workflow(__name__)
     def run(self, job: Job, context: RuntimeContext | None = None) -> Result:
         run_dir = (job.run_directory or self._default_run_directory(job.id)).resolve()
         context = context or context_from_job(job)
@@ -195,6 +197,8 @@ class ExtractFramesWorkflow(TrajectoryWorkflowMixin, Workflow):
         try:
             if work_root != run_dir:
                 self._append_stdout_message(stdout_path, f"[extract-frames] Using scratch work root: {work_root}")
+            report_stage("extract_frames", summary="Extract frames")
+            self._portable = "host_review" in job.metadata
             process_payload = self._process_frames(output_work_dir)
             if output_work_dir != output_dir:
                 if output_dir.exists():
@@ -230,6 +234,8 @@ class ExtractFramesWorkflow(TrajectoryWorkflowMixin, Workflow):
                 value = process_payload.get(optional_key)
                 if value:
                     paths[optional_key] = Path(value)
+            if self._portable:
+                paths["selection"] = output_dir / "selection.json"
             result_obj = Result(
                 job_id=job.id,
                 tool_name=self.tool_name,
@@ -289,6 +295,9 @@ class ExtractFramesWorkflow(TrajectoryWorkflowMixin, Workflow):
             ),
         )
         trajectory = selected.trajectory
+        if getattr(self, "_portable", False):
+            from cadd_md.frame_clock import selected_steps
+            steps = selected_steps(self.config.trajectory_path, selected)
         extract_indices = trajectory.topology.select(self.config.extract_selection)
         if len(extract_indices) == 0:
             raise ValueError(f"extract_selection selected zero atoms: {self.config.extract_selection!r}")
@@ -305,9 +314,14 @@ class ExtractFramesWorkflow(TrajectoryWorkflowMixin, Workflow):
             "output_structure": output_structure,
         }
 
+        from cadd_md.frame_clock import save_selection
         if int(trajectory.n_frames) > 1:
-            output_trajectory = output_dir / self._output_trajectory_filename()
-            extracted_trajectory.save(str(output_trajectory))
+            output_trajectory = output_dir / ("frames.xtc" if getattr(self, "_portable", False) else self._output_trajectory_filename())
+            if getattr(self, "_portable", False):
+                from cadd_md.frame_clock import write_selected_xtc
+                write_selected_xtc(output_trajectory, extracted_trajectory, steps)
+            else:
+                save_selection(output_trajectory, extracted_trajectory, self.config.trajectory_path, selected)
             payload["output_trajectory"] = output_trajectory
 
         if self.config.write_per_frame_pdbs:
@@ -325,10 +339,11 @@ class ExtractFramesWorkflow(TrajectoryWorkflowMixin, Workflow):
             protein_traj[0].save_pdb(str(protein_structure))
             if int(trajectory.n_frames) > 1:
                 protein_trajectory = output_dir / self._protein_trajectory_filename()
-                protein_traj.save(str(protein_trajectory))
+                save_selection(protein_trajectory, protein_traj, self.config.trajectory_path, selected)
                 payload["protein_trajectory"] = protein_trajectory
             payload["protein_structure"] = protein_structure
 
+        ligand_indices = None
         if self.config.ligand_template_sdf and self.config.ligand_resname:
             ligand_indices = ligand_atom_indices(trajectory, self.config.ligand_resname)
             ligand_sdf = output_dir / self._ligand_sdf_filename()
@@ -341,6 +356,16 @@ class ExtractFramesWorkflow(TrajectoryWorkflowMixin, Workflow):
             )
             payload["ligand_sdf"] = ligand_sdf
 
+        if getattr(self, "_portable", False):
+            write_json(output_dir / "selection.json", {
+                "source_atoms": [int(i) for i in extract_indices],
+                "source_frames": selected.original_indices,
+                "index_base": 0, "time_ps": selected.original_times_ps,
+                "output_structure_frame": selected.original_indices[0],
+                "steps": steps,
+                "ligand_source_atoms": ligand_indices.tolist() if ligand_indices is not None else [],
+                "ligand_source_frame": selected.original_indices[0] if ligand_indices is not None else None,
+            })
         manifest = output_dir / "frame_manifest.json"
         write_json(
             manifest,

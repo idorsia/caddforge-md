@@ -243,6 +243,13 @@ class MinimizeConfig(BaseConfig):
                 if not value.is_file():
                     raise ValueError(f"{name} not found: {value}")
                 setattr(self, name, value.resolve())
+        if self.ligand_atom_map_path is not None:
+            from cadd_md.ligand_binding import validate_map_inputs
+
+            if self.complex_pdb_path is None:
+                raise ValueError("Explicit ligand atom maps require a supplied complex")
+            validate_map_inputs(self.ligand_atom_map_path, self.complex_pdb_path, self.ligand_path)
+
         for component in self.cofactors:
             for name in ("chemistry_path", "atom_map_path"):
                 value = getattr(component, name)

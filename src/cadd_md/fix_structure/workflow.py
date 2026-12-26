@@ -33,7 +33,9 @@ class FixStructureConfig(BaseConfig):
         description="Input protein or protein-ligand complex in PDB format."
     )
     forcefields: list[str] = Field(
-        description="OpenMM force-field XML names/files. At least one force field is required.",
+        description="OpenMM XML names or files. Host accepts installed XML names only.",
+        examples=[["amber14-all.xml"], ["amber14-all.xml", "amber14/tip3p.xml"]],
+        min_length=1,
     )
     ph: float = Field(
         default=7.0,

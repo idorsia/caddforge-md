@@ -2244,3 +2244,127 @@ PyPI Trusted Publisher for the `idorsia` repository, `release.yml` workflow
 and `pypi` environment before pushing release tags. Runtime CADDForge
 dependencies must already be available publicly; publish core first,
 and publish docking/descriptors before MD.
+
+## Host v1 structures and trajectory alignment (unreleased)
+
+Fix Structure accepts one PDB model and installed OpenMM XML names such as
+`amber14-all.xml`. Custom XML stays in trusted standalone runs. Use the verified
+`output_pdb` and consult `atom_aliases` and `normalization` before transferring
+annotations. Repair may add, remove or rename atoms. Protein state and link
+reports are conditional on protein detection.
+
+Center and Align accepts one PDB topology and one XTC or CHARMM DCD segment.
+Supply the topology in trajectory order. These formats carry positions without
+atom identifiers, so review can reject count mismatches but cannot detect a
+permutation of equally many atoms. Use explicit bonds when unwrapping.
+Without bonds the workflow treats atoms as independent fragments.
+
+Pair `output_trajectory` with `output_structure` (frame zero, Å). Use
+`atom_map` for zero-based source and output indices, chain and segment identity,
+coordinate units, and the hashes of the pair, inputs and `frames` CSV. Times in
+that CSV are ps. Unknown timing is blank. XTC retains native steps and times
+(including irregular sampling), and stores coordinates in nm. DCD coordinates
+are in Å. The DCD header defines a step of ISTART + frame × NSAVC, with DELTA
+in AKMA time units. The same DCD clock now drives frame selection and clustering.
+Restrict physical-time selections to finite, increasing clocks. Do not assume
+that another producer's DCD defaults describe a simulation clock or that a
+restart segment continues the previous segment's clock.
+
+For standalone XTC to DCD conversion, provide at least two frames with regular
+increasing timestamps. The DCD indexing clock encodes physical frame times and
+may differ from the original integration step counter. Keep the original XTC
+for simulation step provenance. DCD to XTC retains the header-derived steps.
+
+### Local method setup (unreleased)
+
+The Workbench uses the registered models for Center and Align, Extract Frames,
+Cluster Representatives, Minimize, GRAND and Inducia. Choose the matching
+Inputs group before changing Method settings. Review validates the resulting
+model. A successful review does not qualify the local engines.
+
+- Minimize takes a protein or complex plus ligand. The prepared Amber route
+  requires the complex, topology, coordinates and verified mapping together.
+  Automatic preparation requires AmberTools including pdb4amber, antechamber,
+  parmchk2 and tleap. Use the native interface for additional cofactors.
+- GRAND uses the complex, ligand template and residue name. For both GRAND
+  and Minimize supply protein states and links together if using repair reports.
+- Inducia takes one receptor and one query. Template mode adds a template
+  ligand. Auto mode takes an autobox ligand or three center coordinates and
+  three box dimensions in receptor Å. Clear incompatible inputs when changing
+  modes. Workbench and Host use installed GNINA and OpenBPMD settings. Use
+  CLI or Python for custom engines, arguments and external model files.
+- Centering uses MDAnalysis masks. Extraction and clustering use MDTraj masks.
+  Select a slice with an exclusive stop or a final time interval in ns.
+  Extraction also accepts a single zero-based frame. For ligand export supply
+  one matching residue in template atom order including hydrogens. Elements
+  and available connectivity are checked. Missing bonds or symmetric atoms
+  may leave order unverifiable.
+
+Host selection requires finite increasing source timestamps. The portable
+`selection` JSON uses zero-based atom and frame indices. For extraction,
+`source_atoms` and `source_frames` follow output order, `steps` and `time_ps`
+follow the selected frames. Pair the first-frame PDB (Å) with the optional
+multi-frame XTC (nm). Per-frame PDB directories remain local to standalone
+runs. For clustering, `cluster_atoms` drive the calculation and `source_atoms`
+describe the exported structures. Each representative records one-based
+population rank, population, source frame, step, time in ns and its PDB
+member and SHA-256 in the `representative_files` ZIP. The standalone complex
+in the response corresponds to rank one. Optional ligand SDF coordinates
+come from the separately declared `ligand_source_atoms` and `ligand_source_frame`.
+
+### MD readiness profiles (unreleased)
+
+The Host v1 `readiness` operation accepts `tool` and `target`. Check `planning`
+and `local` separately. Only a probe performed on the allocated worker can
+qualify `allocated`. The process bridge returns unknown for that target.
+A profile describes dependencies. Check the descriptor's operation blockers
+before offering a portable run. GaMD, GaMD Analysis, OpenBPMD, Plain MD and
+Trajectory Analysis currently expose only readiness through this API.
+
+| Tool | Worker environment and force fields |
+| --- | --- |
+| Fix Structure | Install the `fix-structure` extra for OpenMM 8.2–8.x. The host also needs OpenMM to verify selected XML files. Use installed names such as `amber14-all.xml`. |
+| Minimize | Install `minimize`. Automatic preparation uses AmberTools with ff14SB, TIP3P and GAFF2. |
+| GaMD | Install `gamd`. Automatic preparation uses AmberTools with ff19SB, OPC and GAFF2. Existing prepared-system and resume validation still applies. |
+| GaMD Analysis, Trajectory Analysis | MDTraj, plotting and numerical dependencies. Analysis uses saved data. |
+| Center and Align | MDAnalysis on both targets. |
+| Extract Frames, Cluster Representatives | MDAnalysis for pairing, MDTraj and RDKit for export. |
+| Plain MD | OpenMM, OpenMMForceFields, OpenFF Toolkit and units. Default ff14SB, TIP3P, ion and phospho XMLs, SMIRNOFF for additional molecules. |
+| GRAND | OpenMM, OpenMMTools, GRAND, OpenMMForceFields, OpenFF Toolkit and units, AmberTools GAFF 2.2.20, ff14SB and TIP3P. |
+| OpenBPMD | AmberTools with ff14SB, TIP3P and GAFF2, OpenMM CUDA, pandas, MDAnalysis and MDTraj. |
+| Inducia | GRAND and OpenBPMD plus the docking and descriptor plugins, GNINA, and Java 21 with PyOCL for template alignment. The complete profile includes template dependencies even in auto mode. |
+
+Install the matching plugin wheel with the desired extras in the target
+environment. The base package also installs Core, Descriptors and Docking.
+AmberTools and the OpenFF scientific stack need separate provision, typically
+through conda-forge. Activate that environment before starting the host.
+The installed `caddforge-md-check` helper checks the parmchk2 usage signature,
+sqm availability and readable leaprc files under AMBERHOME or the executable
+prefix. Other command checks use help or version output. OpenBPMD and Inducia additionally
+test creation of a one-particle CUDA context on the target and the required ion
+parameters. The check runs no integration steps. These probes cannot establish
+GAFF parameter coverage or arbitrary XML compatibility.
+For automatic preparation, review requires the AmberTools checks. With a
+validated prepared topology, coordinates and mapping, their absence alone
+does not prevent review. Use Core with `required_without_input` support for
+this distinction. Older compatible Hosts conservatively require both routes'
+dependencies.
+
+Explicit ligand maps require a complex and template checksum and nonempty,
+one-to-one pairs of PDB serials and zero-based template indices. The worker
+also checks actual heavy-atom coverage, elemental identity and connectivity.
+
+### Trajectory clocks (unreleased)
+
+For CHARMM DCD input, extraction and clustering use the recorded integration
+step, initial step and saving interval. A 5 ps window ending at 15 ps includes
+the 10 ps frame. For missing spacing use an explicit frame index or slice in
+the standalone workflows. Unknown times are null and cannot support a
+physical-time request. Portable selections require a verified clock.
+Strided DCD exports adjust the initial step and interval. For irregular XTC
+timestamps keep XTC output. DCD conversion requires a regular clock.
+When centering converts XTC to DCD, the frame map preserves the original
+simulation steps separately from the DCD indexing clock. Keep any replica
+manifest with the trajectory. A continuous indexing clock cannot establish
+physical continuity across replica boundaries.
+Reverse slices retain original frame order and times in the manifest. Their DCD files use zero spacing because the format requires a forward clock.

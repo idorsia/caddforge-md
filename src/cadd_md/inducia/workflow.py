@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from caddforge.core.reporting import reported_workflow, report_stage
 from caddforge.core.job import Job, JobStatus
 from caddforge.core.job_registry import record_job, update_status
 from caddforge.core.result import Result
@@ -50,8 +51,9 @@ class InduciaWorkflow(Workflow):
     def _default_run_directory(self, job_id: str) -> Path:
         if self.config.run_directory is not None:
             return Path(self.config.run_directory)
-        date_folder = datetime.now().astimezone().date().isoformat()
-        return Path("runs") / date_folder / job_id
+        from caddforge.core.execution import default_run_directory
+
+        return default_run_directory("runs", job_id)
 
     def prepare_job(self) -> Job:
         """Create and register the standard parent job record."""
@@ -140,6 +142,7 @@ class InduciaWorkflow(Workflow):
             parent_job=parent_job,
         )
 
+    @reported_workflow(__name__)
     def run(self, job: Job, context: RuntimeContext | None = None) -> Result:
         """Execute all stages and persist a canonical parent result."""
         run_dir = Path(job.run_directory or self._default_run_directory(job.id)).resolve()
@@ -205,6 +208,7 @@ class InduciaWorkflow(Workflow):
 
         try:
             if self.config.mode == "template":
+                report_stage("align_template", summary="Align template")
                 template_result = self.prepare_template_poses(
                     stage_root / "template",
                     parent_job=job,
@@ -217,12 +221,14 @@ class InduciaWorkflow(Workflow):
                     retained=len(template_result.representatives),
                     total=len(template_result.records),
                 )
+                report_stage("dock_query", summary="Dock query")
                 gnina_result = self.generate_template_gnina_poses(
                     template_result,
                     stage_root / "gnina",
                     parent_job=job,
                 )
             else:
+                report_stage("dock_query", summary="Dock query")
                 gnina_result = self.generate_auto_gnina_poses(
                     stage_root / "gnina",
                     parent_job=job,
@@ -236,6 +242,7 @@ class InduciaWorkflow(Workflow):
             )
 
             try:
+                report_stage("evaluate_poses", summary="Evaluate poses")
                 downstream_result = self.run_downstream_poses(
                     gnina_result,
                     stage_root / "downstream",

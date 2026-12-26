@@ -9,7 +9,6 @@ import logging
 import os
 import shutil
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
@@ -51,7 +50,8 @@ class SelectedTrajectory:
 
     trajectory: Any
     original_indices: list[int]
-    original_times_ps: list[float]
+    original_times_ps: list[float | None]
+    known_clock: bool = True
 
 
 @dataclass(frozen=True)
@@ -95,7 +95,7 @@ def validate_exactly_one_cluster_selector(*, last_ns: float | None = None, frame
         raise ValueError("Configure exactly one of last_ns or frame_slice.")
 
 
-def resolve_frame_indices(selection: FrameSelection, times_ps: list[float] | np.ndarray, n_frames: int) -> list[int]:
+def resolve_frame_indices(selection: FrameSelection, times_ps: list[float] | np.ndarray, n_frames: int, *, tolerance_ps: float = 0.0) -> list[int]:
     """Resolve a frame-selection request into concrete trajectory indices."""
 
     if n_frames <= 0:
@@ -110,8 +110,10 @@ def resolve_frame_indices(selection: FrameSelection, times_ps: list[float] | np.
         time_array = np.asarray(times_ps, dtype=float)
         if time_array.size != n_frames:
             raise ValueError("Trajectory time array length does not match frame count.")
+        if not np.all(np.isfinite(time_array)) or np.any(np.diff(time_array)<=0):
+            raise ValueError("last_ns requires a finite increasing physical clock")
         cutoff_ps = float(time_array[-1]) - selection.last_ns * 1000.0
-        indices = np.where(time_array >= cutoff_ps)[0].astype(int).tolist()
+        indices = np.where(time_array >= cutoff_ps - tolerance_ps)[0].astype(int).tolist()
         if not indices:
             raise ValueError(f"last_ns={selection.last_ns} selected no frames.")
         return indices
@@ -134,10 +136,16 @@ def load_selected_trajectory(topology_path: Path | Any, trajectory_path: Path, s
 
     topology = str(topology_path) if isinstance(topology_path, (str, Path)) else topology_path
     trajectory = md.load(str(trajectory_path), top=topology)
-    indices = resolve_frame_indices(selection, trajectory.time, int(trajectory.n_frames))
+    from .frame_clock import restore_time
+    restore_time(trajectory, trajectory_path)
+    # CHARMM stores the integration step in float32. Bound cutoff error
+    # by duration, independent of the absolute start of the trajectory.
+    tolerance = (selection.last_ns or 0) * 1000 * float(np.finfo(np.float32).eps) if trajectory_path.suffix.lower() == ".dcd" else 0.0
+    indices = resolve_frame_indices(selection, trajectory.time, int(trajectory.n_frames), tolerance_ps=tolerance)
     selected = trajectory[indices]
     times_ps = [float(trajectory.time[index]) for index in indices]
-    return SelectedTrajectory(trajectory=selected, original_indices=indices, original_times_ps=times_ps)
+    known = bool(np.all(np.isfinite(trajectory.time)) and np.all(np.diff(trajectory.time) > 0))
+    return SelectedTrajectory(trajectory=selected, original_indices=indices, original_times_ps=times_ps if known else [None] * len(indices), known_clock=known)
 
 
 def protein_atom_indices(trajectory: Any, ligand_resname: str | None) -> np.ndarray:
@@ -205,6 +213,11 @@ def write_ligand_sdf_from_template(
 
         if sha256_file(template_sdf) != template_sha256:
             raise ValueError("Ligand template checksum differs from the sampled chemistry")
+    positional = template_atom_mapping is None
+    if positional:
+        if len({trajectory.topology.atom(int(i)).residue.index for i in ligand_indices}) != 1:
+            raise ValueError("Select exactly one ligand residue for positional export")
+        template_atom_mapping = {int(i): j for j, i in enumerate(ligand_indices)}
     if template_atom_mapping is not None:
         if set(template_atom_mapping) != set(map(int, ligand_indices)) or set(template_atom_mapping.values()) != set(range(lig_mol.GetNumAtoms())):
             raise ValueError("Ligand export requires a complete bijective atom mapping")
@@ -214,7 +227,7 @@ def write_ligand_sdf_from_template(
         observed_bonds = {frozenset((template_atom_mapping[a.index], template_atom_mapping[b.index]))
                           for a, b in trajectory.topology.bonds if a.index in template_atom_mapping and b.index in template_atom_mapping}
         expected_bonds = {frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())) for b in lig_mol.GetBonds()}
-        if observed_bonds != expected_bonds:
+        if (observed_bonds or not positional) and observed_bonds != expected_bonds:
             raise ValueError("Ligand export atom mapping contradicts the molecular graph")
         ligand_indices = np.array(sorted(template_atom_mapping, key=template_atom_mapping.get), dtype=int)
     coords_angstrom = trajectory.xyz[frame_index, ligand_indices, :] * 10.0
@@ -465,8 +478,9 @@ class TrajectoryWorkflowMixin:
     def _default_run_directory(self, job_id: str) -> Path:
         if self.config.run_directory:
             return Path(self.config.run_directory)
-        date_folder = datetime.now().astimezone().date().isoformat()
-        return Path("runs") / date_folder / job_id
+        from caddforge.core.execution import default_run_directory
+
+        return default_run_directory("runs", job_id)
 
     def _write_config(self, run_dir: Path) -> None:
         write_json(run_dir / "config.json", self.config.model_dump())

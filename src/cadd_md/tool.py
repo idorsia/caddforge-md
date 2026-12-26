@@ -476,3 +476,19 @@ class InduciaTool(ToolPlugin):
             },
         ),
     )
+
+
+from importlib import import_module
+from importlib.util import find_spec
+
+if find_spec("caddforge.host") is not None and hasattr(import_module("caddforge.host.catalog"), "host_outputs"):
+    from .portable import configure
+
+    configure(FixStructureTool, CenterAndAlignTool)
+    from .method_profiles import configure_methods
+
+    configure_methods(MinimizeTool, ExtractFramesTool, ClusterRepresentativeTool, GrandTool, InduciaTool)
+
+    from .requirements import describe_only
+
+    describe_only(GaMDTool, GaMDAnalysisTool, OpenBPMDTool, PlainMDTool, TrajectoryAnalysisTool)
