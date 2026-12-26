@@ -2221,3 +2221,33 @@ PyPI Trusted Publisher for the `idorsia` repository, `release.yml` workflow
 and `pypi` environment before pushing release tags. Runtime CADDForge
 dependencies must already be available publicly; publish core first,
 and publish docking/descriptors before MD.
+
+## Host v1 structures and trajectory alignment (unreleased)
+
+Fix Structure accepts one PDB model and installed OpenMM XML names such as
+`amber14-all.xml`. Custom XML stays in trusted standalone runs. Use the verified
+`output_pdb` and consult `atom_aliases` and `normalization` before transferring
+annotations. Repair may add, remove or rename atoms. Protein state and link
+reports are conditional on protein detection.
+
+Center and Align accepts one PDB topology and one XTC or CHARMM DCD segment.
+Supply the topology in trajectory order. These formats carry positions without
+atom identifiers, so review can reject count mismatches but cannot detect a
+permutation of equally many atoms. Use explicit bonds when unwrapping.
+Without bonds the workflow treats atoms as independent fragments.
+
+Pair `output_trajectory` with `output_structure` (frame zero, Å). Use
+`atom_map` for zero-based source and output indices, chain and segment identity,
+coordinate units, and the hashes of the pair, inputs and `frames` CSV. Times in
+that CSV are ps. Unknown timing is blank. XTC retains native steps and times
+(including irregular sampling), and stores coordinates in nm. DCD coordinates
+are in Å. The DCD header defines a step of ISTART + frame × NSAVC, with DELTA
+in AKMA time units. The same DCD clock now drives frame selection and clustering.
+Restrict physical-time selections to finite, increasing clocks. Do not assume
+that another producer's DCD defaults describe a simulation clock or that a
+restart segment continues the previous segment's clock.
+
+For standalone XTC to DCD conversion, provide at least two frames with regular
+increasing timestamps. The DCD indexing clock encodes physical frame times and
+may differ from the original integration step counter. Keep the original XTC
+for simulation step provenance. DCD to XTC retains the header-derived steps.

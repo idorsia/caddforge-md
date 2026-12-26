@@ -110,6 +110,8 @@ def resolve_frame_indices(selection: FrameSelection, times_ps: list[float] | np.
         time_array = np.asarray(times_ps, dtype=float)
         if time_array.size != n_frames:
             raise ValueError("Trajectory time array length does not match frame count.")
+        if not np.all(np.isfinite(time_array)) or np.any(np.diff(time_array)<=0):
+            raise ValueError("last_ns requires a finite increasing physical clock")
         cutoff_ps = float(time_array[-1]) - selection.last_ns * 1000.0
         indices = np.where(time_array >= cutoff_ps)[0].astype(int).tolist()
         if not indices:
@@ -134,6 +136,8 @@ def load_selected_trajectory(topology_path: Path | Any, trajectory_path: Path, s
 
     topology = str(topology_path) if isinstance(topology_path, (str, Path)) else topology_path
     trajectory = md.load(str(trajectory_path), top=topology)
+    from .frame_clock import restore_time
+    restore_time(trajectory, trajectory_path)
     indices = resolve_frame_indices(selection, trajectory.time, int(trajectory.n_frames))
     selected = trajectory[indices]
     times_ps = [float(trajectory.time[index]) for index in indices]

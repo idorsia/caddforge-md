@@ -1255,7 +1255,7 @@ def test_fix_structure_registration_and_cli(monkeypatch) -> None:
     entries = payload["project"]["entry-points"]["caddforge.tools"]
     assert entries["md-fix-structure"] == "cadd_md.tool:FixStructureTool"
     assert "md-openmm-hydrogen-repair" not in entries
-    monkeypatch.setenv("CADD_FORGE_DEV_PLUGINS", "cadd_md.tool:FixStructureTool")
+    monkeypatch.delenv("CADD_FORGE_DEV_PLUGINS", raising=False)
     runner = CliRunner()
     listed = runner.invoke(app, ["list-tools"])
     assert listed.exit_code == 0, listed.output

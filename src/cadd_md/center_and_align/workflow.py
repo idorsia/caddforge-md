@@ -127,8 +127,9 @@ class CenterAndAlignWorkflow(Workflow):
     def _default_run_directory(self, job_id: str) -> Path:
         if self.config.run_directory:
             return Path(self.config.run_directory)
-        date_folder = datetime.now().astimezone().date().isoformat()
-        return Path("runs") / date_folder / job_id
+        from caddforge.core.execution import default_run_directory
+
+        return default_run_directory(Path("runs"), job_id)
 
     def prepare_job(self) -> Job:
         job_id = uuid4().hex
@@ -170,6 +171,7 @@ class CenterAndAlignWorkflow(Workflow):
 
             output_trajectory = output_work_dir / self._output_trajectory_filename()
             output_structure = output_work_dir / self._output_structure_filename()
+            self._publish_mapping = "host_review" in job.metadata
             process_payload = self._process_trajectory(output_trajectory, output_structure)
 
             if output_work_dir != output_dir:
@@ -204,6 +206,8 @@ class CenterAndAlignWorkflow(Workflow):
                 paths={
                     "results_json": results_json,
                     "output_dir": output_dir,
+                    **({"atom_map": output_dir / "atom_map.json", "frames": output_dir / "frames.csv"}
+                       if self._publish_mapping else {}),
                     "output_trajectory": output_dir / output_trajectory.name,
                     "output_structure": output_dir / output_structure.name,
                     "stdout_log": stdout_path,
@@ -266,14 +270,44 @@ class CenterAndAlignWorkflow(Workflow):
         if transformations:
             universe.trajectory.add_transformations(*transformations)
 
+        import numpy as np
+        from MDAnalysis.lib.formats.libmdaxdr import XTCFile
+        from cadd_md.frame_clock import converted_clock, dcd_clock, verify_xtc
+
+        source_format = self.config.trajectory_path.suffix.lower()
+        destination_format = output_trajectory.suffix.lower()
+        clock = {}
+        if source_format == ".dcd":
+            clock = dcd_clock(universe.trajectory)
+        if source_format == ".xtc":
+            verify_xtc(self.config.trajectory_path, len(universe.trajectory))
+            if destination_format == ".dcd":
+                clock = converted_clock(universe.trajectory)
+
         universe.trajectory[0]
         keep_atoms.write(str(output_structure))
-
         frames_processed = 0
-        with mda.Writer(str(output_trajectory), keep_atoms.n_atoms) as writer:
+        native_xtc = destination_format == ".xtc" and source_format in {".xtc", ".dcd"}
+        destination = XTCFile(str(output_trajectory), "w") if native_xtc else mda.Writer(
+            str(output_trajectory), keep_atoms.n_atoms, **(clock if destination_format == ".dcd" else {})
+        )
+        with destination as writer:
             for _ts in universe.trajectory:
-                writer.write(keep_atoms)
+                if not np.all(np.isfinite(keep_atoms.positions)):
+                    raise ValueError("Nonfinite coordinates")
+                if native_xtc:
+                    # MDAnalysis 2.9 XTCWriter replaces simulation steps with frame ordinals.
+                    box = _ts.triclinic_dimensions
+                    step = (clock["istart"] + frames_processed * clock["nsavc"]
+                            if clock else _ts.data["step"])
+                    cell = box / 10 if box is not None else np.zeros((3, 3), dtype=np.float32)
+                    writer.write(keep_atoms.positions / 10, cell, step, _ts.time, 1000.0)
+                else:
+                    writer.write(keep_atoms)
                 frames_processed += 1
+        if getattr(self, "_publish_mapping", False):
+            from .mapping import mapping
+            mapping(keep_atoms, output_structure, output_trajectory, universe.trajectory, clock, self.config)
         return {"frames_processed": frames_processed, "atoms_written": int(keep_atoms.n_atoms)}
 
     def _build_reference_alignment(self, mda: Any, trans: Any) -> Any:

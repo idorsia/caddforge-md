@@ -3,6 +3,7 @@
     "cadd_md"
   ],
   "tests": [
+    "tests/test_host_structures.py",
     "tests/test_extract_frames_workflow.py",
     "tests/test_center_and_align_workflow.py",
     "tests/test_plain_md_workflow.py",
