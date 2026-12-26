@@ -129,6 +129,42 @@ evidence. The shared validator checks mapped atoms, coordinates, atom types,
 connectivity (including hydrogen attachments), and total formal charge against
 the authoritative ligand. A missing or inconsistent AC file fails preparation.
 
+#### AM1-BCC repeatability check (unreleased)
+
+With the MD wheel installed and one AmberTools installation first on PATH, run
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python scripts/qualify_charges.py NEW_DIRECTORY`.
+Use `--audit-only` to inspect saved intermediates. The script uses explicit
+hydrogens, RDKit seed 2026 and MMFF, then checks three runs per byte-identical
+input in separate directories. It requires AmberTools intermediates in the
+24.8 format. Results from one CPU pilot with AmberTools 24.8 follow. Residuals
+are raw minus formal charge in e.
+
+| Input | Residual across three runs | Decision |
+| --- | ---: | --- |
+| Ethanol | +0.000001 | Normalize |
+| Acetate | −0.000001 | Normalize |
+| Ethylammonium | −0.002001 | Reject per atom |
+| Zwitterionic glycine | 0 | Keep |
+| Phenol | −0.001000 | Normalize |
+| Caffeine | −0.001001 to −0.000998 | Normalize |
+| Hexadecane | −0.004002 | Normalize |
+| Eicosane | +0.001002 | Normalize |
+
+All 24 SQM optimizations reported convergence. In each run the pre-BCC AC,
+post-BCC AC and raw MOL2 sums agreed at six decimal places. Large residuals
+therefore arose upstream of final MOL2 formatting. SQM printed individual
+Mulliken charges to three decimals. This comparison cannot isolate the exact
+numerical cause. Only caffeine varied across runs, by up to 0.013 e on a mapped
+atom despite just 0.000003 e variation in total charge. Preserve and reuse
+verified parameters when identical charges matter.
+
+Ethylammonium would require about 0.000182 e per atom. This small panel cannot
+establish the effect of allowing larger corrections on observable properties
+or estimate failure rates for other chemistries or engines. Both limits remain
+in force. Each applied correction already triggers a warning. Rejected
+residuals list the exceeded limits in the report. Review the chemistry and
+intermediates before proceeding.
+
 Amber MOL2 bond tokens are not always literal chemical bond orders: for example,
 carboxylate C–O bonds can both be written as single bonds. Validation accepts
 supported Amber encodings only in their permitted chemical environments and
