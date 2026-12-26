@@ -220,6 +220,13 @@ class GrandConfig(BaseConfig):
                     raise ValueError(f"{field} not found: {path}")
                 setattr(self, field, path.resolve())
 
+        if self.ligand_atom_map_path is not None:
+            from cadd_md.ligand_binding import validate_map_inputs
+
+            if self.complex_pdb_path is None:
+                raise ValueError("Explicit ligand atom maps require a supplied complex")
+            validate_map_inputs(self.ligand_atom_map_path, self.complex_pdb_path, self.ligand_template_sdf)
+
         # --- Suffix checks (Requirements 2.4, 2.5) ---
         if logical_suffix(self.complex_pdb_path) != ".pdb":
             raise ValueError("complex_pdb_path must be a PDB file (expected a '.pdb' suffix).")

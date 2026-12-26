@@ -13,12 +13,11 @@ from caddforge.host import (
     HostSpec,
     InputSemantics,
     Item,
-    Requirement,
-    Requirements,
 )
 
 from .method_gui import trusted_engines
 from .portable import inspect, output
+from .requirements import requirements
 
 FIELDS = {
     "minimize": (
@@ -202,36 +201,9 @@ def configure_methods(*tools: type) -> None:
     """Declare scientific settings and paired sources separately from engine availability."""
     for tool in tools:
         name = tool.name
-        packages = {
-            "minimize": ("openmm", "parmed"),
-            "grand": (
-                "openmm",
-                "grand",
-                "openmmtools",
-                "openmmforcefields",
-                "openff-toolkit",
-            ),
-            "inducia": (
-                "openmm",
-                "grand",
-                "pyocl-idor",
-                "openmmtools",
-                "openmmforcefields",
-                "openff-toolkit",
-            ),
-        }.get(name, ("mdtraj", "MDAnalysis"))
-        local = tuple(
-            Requirement(kind="package", name=p, remedy=f"Install {p}") for p in packages
-        )
-        if name == "inducia":
-            local += (
-                Requirement(
-                    kind="executable", name="gnina", remedy="Install GNINA on PATH"
-                ),
-            )
         tool.host_spec = HostSpec(
             editable=FIELDS[name],
-            requirements=Requirements(planning=(), local=local),
+            requirements=requirements(name),
             setup=Capabilities(optional=("workbench.v1",)),
             execution=Capabilities(),
             results=Capabilities(),

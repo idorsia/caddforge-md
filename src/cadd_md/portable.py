@@ -15,8 +15,6 @@ from caddforge.host import (
     InputSemantics,
     Item,
     OutputSemantics,
-    Requirement,
-    Requirements,
 )
 
 
@@ -85,10 +83,11 @@ def output(
 
 def configure(repair: type, center: type) -> None:
     """Expose installed force fields and a single reviewed topology and trajectory."""
-    for tool, packages, fields in (
+    from .requirements import requirements
+
+    for tool, fields in (
         (
             repair,
-            ("openmm",),
             (
                 "forcefields",
                 "ph",
@@ -105,7 +104,6 @@ def configure(repair: type, center: type) -> None:
         ),
         (
             center,
-            ("MDAnalysis",),
             (
                 "center_selection",
                 "keep_selection",
@@ -119,20 +117,9 @@ def configure(repair: type, center: type) -> None:
             ),
         ),
     ):
-        deps = tuple(
-            Requirement(
-                kind="package",
-                name=p,
-                versions=">=8.2,<9" if p == "openmm" else ">=2.9",
-                remedy="Install OpenMM with bundled force fields"
-                if p == "openmm"
-                else "Install MDAnalysis",
-            )
-            for p in packages
-        )
         tool.host_spec = HostSpec(
             editable=fields,
-            requirements=Requirements(planning=deps, local=deps),
+            requirements=requirements(tool.name),
             setup=Capabilities(optional=("workbench.v1",)),
             execution=Capabilities(),
             results=Capabilities(),
