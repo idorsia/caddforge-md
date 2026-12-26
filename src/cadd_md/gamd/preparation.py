@@ -175,6 +175,8 @@ def _inputs(config: GaMDConfig, directory: Path) -> tuple[Any, Any]:
     from cadd_md.protein_states import PROTEIN_NAMES
 
     config_view = SimpleNamespace(**config.model_dump())
+    config_view.ligand_parameters_path = None
+    config_view.terminal_oxt = "require"
     config_view.cofactors, config_view.isolated_ion_residue_indices, config_view.metal_sites = (
         [],
         [],

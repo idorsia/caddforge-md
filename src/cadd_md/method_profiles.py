@@ -243,5 +243,7 @@ def configure_methods(*tools: type) -> None:
                 ),
             )
             for port in tool.input_ports
+            # Reuse bundles contain adjacent files outside a single upload.
+            if port.name != "ligand_parameters"
         )
         tool.host_output_ports = outputs(name)

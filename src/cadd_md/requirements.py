@@ -87,6 +87,10 @@ def requirements(name: str) -> Requirements:
     planning = ()
     if name == "fix-structure":
         planning = local = (engine,)
+    elif name == "cluster-complexes":
+        local = (chemistry, package("gemmi", "==0.7.5"), *math)
+    elif name == "ligand-parameters":
+        local = (chemistry, *math, *amber("gaff"))
     elif name == "center-and-align":
         planning = local = (analysis,)
     elif name in ("extract-frames", "cluster-representative"):
