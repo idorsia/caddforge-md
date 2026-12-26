@@ -282,6 +282,10 @@ class CenterAndAlignWorkflow(Workflow):
         from MDAnalysis.lib.formats.libmdaxdr import XTCFile
 
         native_xtc = output_trajectory.suffix.lower() == self.config.trajectory_path.suffix.lower() == ".xtc"
+        if native_xtc:
+            from cadd_md.frame_clock import verify_xtc
+
+            verify_xtc(self.config.trajectory_path, len(universe.trajectory))
         destination = XTCFile(str(output_trajectory), "w") if native_xtc else mda.Writer(
             str(output_trajectory), keep_atoms.n_atoms, **clock
         )

@@ -195,6 +195,10 @@ def test_ambiguous_sources_fail_before_processing(tmp_path, monkeypatch):
     trajectory.write_bytes(trajectory.read_bytes()[:-10])
     with pytest.raises(ValueError, match="DCD frame count"):
         inspect("trajectory", trajectory, 0, {})
+    _, xtc = sample(tmp_path, "xtc")
+    xtc.write_bytes(xtc.read_bytes()[:-10])
+    with pytest.raises((ValueError, OSError, EOFError)):
+        inspect("trajectory", xtc, 0, {})
     with pytest.raises(ValueError, match="single PDB"):
         inspect("topology", tmp_path / "untrusted.xyz", 0, {})
     pdb.write_text(("MODEL 1\n" + pdb.read_text() + "ENDMDL\n") * 2)

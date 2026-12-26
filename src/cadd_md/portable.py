@@ -53,6 +53,10 @@ def inspect(name: str, value: Path, index: int, settings: dict[str, Any]) -> Ite
                 from .frame_clock import dcd_clock
 
                 dcd_clock(reader)
+            else:
+                from .frame_clock import verify_xtc
+
+                verify_xtc(value, len(reader))
             count = reader.n_atoms
             if not len(reader):
                 raise ValueError("No trajectory frames")

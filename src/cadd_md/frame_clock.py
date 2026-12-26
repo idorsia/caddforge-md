@@ -43,3 +43,16 @@ def restore_time(trajectory: Any, path: Path) -> None:
         trajectory.time = (
             np.arange(len(reader)) + clock["istart"] / clock["nsavc"]
         ) * clock["dt"]
+
+
+def verify_xtc(path: Path, frames: int) -> None:
+    """Reject a partial trailing frame even if the reader omits it from the index."""
+    from MDAnalysis.lib.formats.libmdaxdr import XTCFile
+
+    if frames < 1:
+        raise ValueError("Expected XTC frames")
+    with XTCFile(str(path), "r") as source:
+        source.seek(frames - 1)
+        source.read()
+        if source._bytes_tell() != path.stat().st_size:
+            raise ValueError("Incomplete XTC frame or unexpected trailing data")
