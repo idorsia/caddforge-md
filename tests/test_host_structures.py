@@ -268,3 +268,64 @@ def test_nonfinite_frame_rejected(tmp_path):
     )
     with pytest.raises(ValueError, match="Nonfinite"):
         wf._process_trajectory(tmp_path / "out.dcd", tmp_path / "out.pdb")
+
+
+def test_cross_format_clock(tmp_path):
+    import MDAnalysis as mda
+    from cadd_md.center_and_align.workflow import (
+        CenterAndAlignConfig,
+        CenterAndAlignWorkflow,
+    )
+
+    pdb, source = sample(tmp_path, "dcd")
+
+    def convert(path, fmt):
+        wf = CenterAndAlignWorkflow(
+            CenterAndAlignConfig(
+                topology_path=pdb,
+                trajectory_path=path,
+                unwrap=False,
+                center=False,
+                wrap=False,
+            )
+        )
+        output = tmp_path / ("cross." + fmt)
+        wf._process_trajectory(output, tmp_path / "cross.pdb")
+        return output
+
+    for fmt in ("xtc", "dcd"):
+        source = convert(source, fmt)
+        u = mda.Universe(str(pdb), str(source))
+        np.testing.assert_allclose(
+            [ts.time for ts in u.trajectory], [2.5, 3.0, 3.5], rtol=2e-7
+        )
+        np.testing.assert_allclose(u.dimensions[:3], [20] * 3, atol=0.001)
+        np.testing.assert_allclose(u.atoms.positions[:, 0], [2, 4, 6], atol=0.001)
+    _, irregular = sample(tmp_path, "xtc")
+    with pytest.raises(ValueError, match="Irregular"):
+        convert(irregular, "dcd")
+
+
+@pytest.mark.parametrize("source_fmt", ["xtc", "dcd"])
+@pytest.mark.parametrize("target_fmt", ["xtc", "dcd"])
+def test_truncated_conversion(tmp_path, source_fmt, target_fmt):
+    from cadd_md.center_and_align.workflow import (
+        CenterAndAlignConfig,
+        CenterAndAlignWorkflow,
+    )
+
+    pdb, path = sample(tmp_path, source_fmt)
+    path.write_bytes(path.read_bytes()[:-10])
+    workflow = CenterAndAlignWorkflow(
+        CenterAndAlignConfig(
+            topology_path=pdb,
+            trajectory_path=path,
+            unwrap=False,
+            center=False,
+            wrap=False,
+        )
+    )
+    with pytest.raises((ValueError, OSError, EOFError)):
+        workflow._process_trajectory(
+            tmp_path / ("out." + target_fmt), tmp_path / "output.pdb"
+        )

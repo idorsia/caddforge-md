@@ -165,7 +165,7 @@ def tool_spec() -> GuiToolSpec:
             GuiFieldGroup(
                 "Force fields",
                 ("forcefields",),
-                description="Select the OpenMM XML names/files explicitly. Custom XML includes are retained with the job.",
+                description="Select bundled OpenMM XML names in Host v1. Standalone jobs can also retain custom XML includes.",
             ),
             GuiFieldGroup(
                 "Normalization and validation",

@@ -2246,3 +2246,8 @@ in AKMA time units. The same DCD clock now drives frame selection and clustering
 Restrict physical-time selections to finite, increasing clocks. Do not assume
 that another producer's DCD defaults describe a simulation clock or that a
 restart segment continues the previous segment's clock.
+
+For standalone XTC to DCD conversion, provide at least two frames with regular
+increasing timestamps. The DCD indexing clock encodes physical frame times and
+may differ from the original integration step counter. Keep the original XTC
+for simulation step provenance. DCD to XTC retains the header-derived steps.

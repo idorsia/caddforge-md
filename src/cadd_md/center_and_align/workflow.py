@@ -270,24 +270,26 @@ class CenterAndAlignWorkflow(Workflow):
         if transformations:
             universe.trajectory.add_transformations(*transformations)
 
-        universe.trajectory[0]
-        keep_atoms.write(str(output_structure))
-
-        frames_processed = 0
-        from cadd_md.frame_clock import dcd_clock
-        clock = {}
-        if output_trajectory.suffix.lower() == self.config.trajectory_path.suffix.lower() == ".dcd":
-            clock = dcd_clock(universe.trajectory)
         import numpy as np
         from MDAnalysis.lib.formats.libmdaxdr import XTCFile
+        from cadd_md.frame_clock import converted_clock, dcd_clock, verify_xtc
 
-        native_xtc = output_trajectory.suffix.lower() == self.config.trajectory_path.suffix.lower() == ".xtc"
-        if native_xtc:
-            from cadd_md.frame_clock import verify_xtc
-
+        source_format = self.config.trajectory_path.suffix.lower()
+        destination_format = output_trajectory.suffix.lower()
+        clock = {}
+        if source_format == ".dcd":
+            clock = dcd_clock(universe.trajectory)
+        if source_format == ".xtc":
             verify_xtc(self.config.trajectory_path, len(universe.trajectory))
+            if destination_format == ".dcd":
+                clock = converted_clock(universe.trajectory)
+
+        universe.trajectory[0]
+        keep_atoms.write(str(output_structure))
+        frames_processed = 0
+        native_xtc = destination_format == ".xtc" and source_format in {".xtc", ".dcd"}
         destination = XTCFile(str(output_trajectory), "w") if native_xtc else mda.Writer(
-            str(output_trajectory), keep_atoms.n_atoms, **clock
+            str(output_trajectory), keep_atoms.n_atoms, **(clock if destination_format == ".dcd" else {})
         )
         with destination as writer:
             for _ts in universe.trajectory:
@@ -296,8 +298,10 @@ class CenterAndAlignWorkflow(Workflow):
                 if native_xtc:
                     # MDAnalysis 2.9 XTCWriter replaces simulation steps with frame ordinals.
                     box = _ts.triclinic_dimensions
-                    writer.write(keep_atoms.positions / 10, box / 10 if box is not None else np.zeros((3,3),dtype=np.float32),
-                                 _ts.data["step"], _ts.time, 1000.0)
+                    step = (clock["istart"] + frames_processed * clock["nsavc"]
+                            if clock else _ts.data["step"])
+                    cell = box / 10 if box is not None else np.zeros((3, 3), dtype=np.float32)
+                    writer.write(keep_atoms.positions / 10, cell, step, _ts.time, 1000.0)
                 else:
                     writer.write(keep_atoms)
                 frames_processed += 1

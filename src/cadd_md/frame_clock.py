@@ -56,3 +56,24 @@ def verify_xtc(path: Path, frames: int) -> None:
         source.read()
         if source._bytes_tell() != path.stat().st_size:
             raise ValueError("Incomplete XTC frame or unexpected trailing data")
+
+
+def converted_clock(reader: Any) -> dict[str, float | int]:
+    """Encode a regular XTC clock as a DCD indexing clock without resampling."""
+    from fractions import Fraction
+
+    if len(reader) < 2:
+        raise ValueError("DCD conversion needs a measurable time interval")
+    first, last = reader[0].time, reader[-1].time
+    dt = (last - first) / (len(reader) - 1)
+    if not math.isfinite(first) or not math.isfinite(dt) or dt <= 0:
+        raise ValueError("DCD conversion requires increasing time")
+    ratio = Fraction(float(first / dt)).limit_denominator(1000000)
+    if abs(ratio.numerator) + ratio.denominator * (len(reader) - 1) >= 2**31:
+        raise ValueError("DCD clock exceeds integer range")
+    for index, ts in enumerate(reader):
+        if not math.isclose(
+            ts.time, (index + float(ratio)) * dt, rel_tol=2e-7, abs_tol=1e-7
+        ):
+            raise ValueError("Irregular clock cannot be represented in DCD")
+    return dict(dt=dt, istart=ratio.numerator, nsavc=ratio.denominator)
