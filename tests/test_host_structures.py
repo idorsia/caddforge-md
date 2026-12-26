@@ -1,0 +1,266 @@
+"""Reopen installed worker results independently through the frozen Host client."""
+
+import base64
+import csv
+import hashlib
+import io
+import json
+import os
+import sys
+import time
+
+import numpy as np
+import pytest
+
+pytest.importorskip("caddforge.host.conformance")
+from caddforge.host.conformance import Client, check_descriptor, check_review
+from test_fix_structure_workflow import (
+    _terminal_input,
+    _assert_repair_contract,
+    _pdb_atom,
+)
+
+
+@pytest.fixture
+def client(tmp_path):
+    return Client(
+        sys.executable,
+        dict(
+            os.environ,
+            CADDFORGE_HOST_ROOT=str(tmp_path / "host"),
+            OPENMM_CPU_THREADS="1",
+        ),
+    )
+
+
+def upload(client, path):
+    data = path.read_bytes()
+    return [
+        client.call(
+            "upload",
+            suffix=path.suffix,
+            data=base64.b64encode(data).decode(),
+            sha256=hashlib.sha256(data).hexdigest(),
+        )["handle"]
+    ]
+
+
+def execute(client, tool, inputs, settings):
+    review = check_review(client, tool, inputs, settings)
+    job = client.call(
+        "submit",
+        review=review["review"],
+        fingerprint=review["fingerprint"],
+        key="structure",
+    )["job"]
+    for _ in range(60):
+        status = client.call("status", job=job)["status"]
+        if status in {"COMPLETED", "FAILED"}:
+            break
+        time.sleep(0.25)
+    reply = client.call("results", job=job)
+    assert status == "COMPLETED", reply["rows"]
+    assert reply["snapshot"] == review["snapshot"]
+    files = {}
+    for row in reply["rows"]:
+        if row["kind"] == "artifact":
+            asset = row["asset"]
+            data = base64.b64decode(
+                client.call("download", handle=asset["handle"])["data"]
+            )
+            assert hashlib.sha256(data).hexdigest() == asset["sha256"]
+            files[row["name"]] = data
+    return files
+
+
+def test_repair(client, tmp_path):
+    tool = check_descriptor(client, "md/fix-structure")
+    source = _terminal_input(tmp_path, hxt=True)
+    inputs = {"structure": upload(client, source)}
+    assert "error" in client.request(
+        "review",
+        tool=tool["id"],
+        descriptor=tool["descriptor_fingerprint"],
+        inputs=inputs,
+        settings={"forcefields": ["/tmp/custom.xml"]},
+    )
+    files = execute(
+        client,
+        tool,
+        inputs,
+        dict(
+            forcefields=["amber14-all.xml"],
+            termini_policy="cap",
+            protonation_policy="assign",
+        ),
+    )
+    repaired = tmp_path / "repaired.pdb"
+    repaired.write_bytes(files["output_pdb"])
+    for key in ("protein_states", "protein_links", "atom_aliases", "normalization"):
+        path = repaired.with_suffix(f".{key}.json")
+        path.write_bytes(files[key])
+        assert isinstance(json.loads(files[key]), dict)
+    _assert_repair_contract(source, repaired)
+
+
+def sample(tmp_path, fmt):
+    import MDAnalysis as mda
+
+    pdb = tmp_path / "atoms.pdb"
+    pdb.write_text(
+        "".join(
+            _pdb_atom(i, "CA", "ALA", chain, 1, i * 2.0, 0.0, 0.0, "C") + "\n"
+            for i, chain in enumerate("ABC", 1)
+        )
+        + "END\n"
+    )
+    universe = mda.Universe(str(pdb))
+    trajectory = tmp_path / ("source." + fmt)
+    options = dict(dt=0.5, istart=1250, nsavc=250) if fmt == "dcd" else {}
+    if fmt == "xtc":
+        from mdtraj.formats import XTCTrajectoryFile
+
+        with XTCTrajectoryFile(str(trajectory), "w") as writer:
+            writer.write(
+                np.array(
+                    [
+                        [[0.2, 0, i / 10], [0.4, 0, i / 10], [0.6, 0, i / 10]]
+                        for i in range(3)
+                    ],
+                    dtype=np.float32,
+                ),
+                time=np.array([12.5, 12.75, 13.5], dtype=np.float32),
+                step=np.array([100, 120, 140], dtype=np.int32),
+                box=np.array([np.eye(3) * 2] * 3, dtype=np.float32),
+            )
+        return pdb, trajectory
+    with mda.Writer(str(trajectory), 3, **options) as writer:
+        for i, t in enumerate([12.5, 12.75, 13.5]):
+            universe.atoms.positions = [[2, 0, i], [4, 0, i], [6, 0, i]]
+            universe.dimensions = [20, 20, 20, 90, 90, 90]
+            universe.trajectory.ts.time = t
+            universe.trajectory.ts.data["step"] = 100 + i * 20
+            writer.write(universe.atoms)
+    return pdb, trajectory
+
+
+@pytest.mark.parametrize("fmt", ["dcd", "xtc"])
+def test_center(client, tmp_path, fmt):
+    import MDAnalysis as mda
+    from cadd_md.trajectory_common import load_selected_trajectory, FrameSelection
+
+    tool = check_descriptor(client, "md/center-and-align")
+    pdb, trajectory = sample(tmp_path, fmt)
+    expected = [2.5, 3.0, 3.5] if fmt == "dcd" else [12.5, 12.75, 13.5]
+    sliced = load_selected_trajectory(pdb, trajectory, FrameSelection(frame_index=1))
+    assert sliced.original_times_ps == pytest.approx(expected[1:2], rel=2e-7)
+    inputs = {"topology": upload(client, pdb), "trajectory": upload(client, trajectory)}
+    files = execute(
+        client, tool, inputs, dict(keep_selection="index 0 2", unwrap=False, wrap=False)
+    )
+    mapping = json.loads(files["atom_map"])
+    assert [(a["chain"], a["source_index"]) for a in mapping["atoms"]] == [
+        ("A", 0),
+        ("C", 2),
+    ]
+    frames = list(csv.DictReader(io.StringIO(files["frames"].decode())))
+    assert [float(r["time_ps"]) for r in frames] == pytest.approx(expected, rel=2e-7)
+    assert [int(r["step"]) for r in frames] == (
+        [1250, 1500, 1750] if fmt == "dcd" else [100, 120, 140]
+    )
+    top = tmp_path / "out.pdb"
+    top.write_bytes(files["output_structure"])
+    out = tmp_path / ("out." + fmt)
+    out.write_bytes(files["output_trajectory"])
+    result = mda.Universe(str(top), str(out))
+    assert [ts.time for ts in result.trajectory] == pytest.approx(expected, rel=2e-7)
+    np.testing.assert_allclose(
+        result.atoms.positions, [[8, 10, 10], [12, 10, 10]], atol=0.001
+    )
+    assert "error" in client.request(
+        "review",
+        tool=tool["id"],
+        descriptor=tool["descriptor_fingerprint"],
+        inputs=dict(inputs, topology=upload(client, top)),
+        settings={},
+    )
+
+
+def test_ambiguous_sources_fail_before_processing(tmp_path, monkeypatch):
+    from cadd_md.portable import inspect
+    from cadd_md.forcefield_assets import installed_forcefields
+    from cadd_md.trajectory_common import FrameSelection, resolve_frame_indices
+
+    pdb, trajectory = sample(tmp_path, "dcd")
+    trajectory.write_bytes(trajectory.read_bytes()[:-10])
+    with pytest.raises(ValueError, match="DCD frame count"):
+        inspect("trajectory", trajectory, 0, {})
+    with pytest.raises(ValueError, match="single PDB"):
+        inspect("topology", tmp_path / "untrusted.xyz", 0, {})
+    pdb.write_text(("MODEL 1\n" + pdb.read_text() + "ENDMDL\n") * 2)
+    with pytest.raises(ValueError, match="one populated"):
+        inspect("structure", pdb, 0, {})
+    with pytest.raises(ValueError, match="physical clock"):
+        resolve_frame_indices(FrameSelection(last_ns=0.001), [0.0, 0.0, 0.0], 3)
+    monkeypatch.chdir(tmp_path)
+    shadow = tmp_path / "amber14-all.xml"
+    shadow.write_text("invalid")
+    assert installed_forcefields([shadow.name]) != [str(shadow)]
+    with pytest.raises(ValueError):
+        installed_forcefields(["../data/amber14-all.xml"])
+
+
+def test_unknown_clock(tmp_path):
+    from mdtraj.formats import XTCTrajectoryFile
+    from cadd_md.center_and_align.workflow import (
+        CenterAndAlignConfig,
+        CenterAndAlignWorkflow,
+    )
+
+    pdb, trajectory = sample(tmp_path, "xtc")
+    with XTCTrajectoryFile(str(trajectory), "w") as writer:
+        writer.write(
+            np.ones((3, 3, 3), dtype=np.float32),
+            time=np.zeros(3, dtype=np.float32),
+            step=np.arange(3, dtype=np.int32),
+        )
+    wf = CenterAndAlignWorkflow(
+        CenterAndAlignConfig(
+            topology_path=pdb,
+            trajectory_path=trajectory,
+            unwrap=False,
+            center=False,
+            wrap=False,
+        )
+    )
+    wf._publish_mapping = True
+    wf._process_trajectory(tmp_path / "out.xtc", tmp_path / "out.pdb")
+    assert (
+        json.loads((tmp_path / "atom_map.json").read_text())["time_source"] == "unknown"
+    )
+    with (tmp_path / "frames.csv").open() as stream:
+        assert [r["time_ps"] for r in csv.DictReader(stream)] == [""] * 3
+
+
+def test_nonfinite_frame_rejected(tmp_path):
+    import struct
+    from cadd_md.center_and_align.workflow import (
+        CenterAndAlignConfig,
+        CenterAndAlignWorkflow,
+    )
+
+    pdb, trajectory = sample(tmp_path, "dcd")
+    data = bytearray(trajectory.read_bytes())
+    struct.pack_into("=f", data, len(data) - 16, float("nan"))
+    trajectory.write_bytes(data)
+    wf = CenterAndAlignWorkflow(
+        CenterAndAlignConfig(
+            topology_path=pdb,
+            trajectory_path=trajectory,
+            unwrap=False,
+            center=False,
+            wrap=False,
+        )
+    )
+    with pytest.raises(ValueError, match="Nonfinite"):
+        wf._process_trajectory(tmp_path / "out.dcd", tmp_path / "out.pdb")

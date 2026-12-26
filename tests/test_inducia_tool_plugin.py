@@ -96,7 +96,7 @@ def test_pyproject_registers_entry_point_and_dependencies() -> None:
 
 
 def test_cli_discovers_inducia_and_shows_complete_config(monkeypatch) -> None:
-    monkeypatch.setenv("CADD_FORGE_DEV_PLUGINS", "cadd_md.tool:InduciaTool")
+    monkeypatch.delenv("CADD_FORGE_DEV_PLUGINS", raising=False)
     runner = CliRunner()
 
     listed = runner.invoke(app, ["list-tools"])
