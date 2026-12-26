@@ -168,3 +168,64 @@ def test_reuse_carboxylate_with_original_ac_evidence(tmp_path):
     (path.parent / manifest["ac"]["file"]).write_text("")
     with pytest.raises(LigandParameterError, match="digest"):
         read_manifest(path)
+
+
+@pytest.mark.parametrize("fault", [False, True])
+def test_allocated_publication_commits_manifest_last(tmp_path, monkeypatch, fault):
+    import os
+    import shutil
+    from caddforge.core.runtime_context import RuntimeContext
+    from cadd_md.ligand_parameters import workflow as worker
+    from cadd_md.ligand_parameters.core import FILES, MANIFEST_NAME
+    from cadd_md.structure_contract import sha256_file
+
+    _, ligand, _ = generated_input(tmp_path, contacting=True, ligand_smiles="CCO")
+    root, scratch = tmp_path / "run", tmp_path / "scratch"
+    scratch.mkdir()
+    workflow = LigandParametersWorkflow(LigandParametersConfig(
+        ligand_path=ligand, run_directory=root, registry_path=tmp_path / "db"
+    ))
+    job = workflow.prepare_job()
+    context = RuntimeContext(root, root/"results", root/"out", root/"err", scratch, allocated_runtime=True)
+
+    def generate(molecule, directory, **kwargs):
+        manifest = dict(atom_count=9, net_charge=0, ligand_graph_sha256=ligand_graph_sha256(molecule))
+        for key, name in FILES.items():
+            path = directory / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text(key)
+            manifest[key] = {"sha256": sha256_file(path)}
+        (directory / MANIFEST_NAME).write_text(json.dumps(manifest))
+        return manifest
+
+    def denied(*args, **kwargs):
+        raise PermissionError("metadata denied")
+
+    original = shutil.copyfile
+
+    def copy(source, target, *args, **kwargs):
+        if fault and Path(source).name == FILES["ac"].split("/")[-1]:
+            raise OSError("data copy failed")
+        if Path(source).name == MANIFEST_NAME:
+            assert all((Path(target).parent / name).is_file() for name in FILES.values())
+        return original(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(worker, "generate_ligand_parameters", generate)
+    monkeypatch.setattr(shutil, "copyfile", copy)
+    monkeypatch.setattr(shutil, "copystat", denied)
+    monkeypatch.setattr(os, "chmod", denied)
+    monkeypatch.setattr(os, "utime", denied)
+    result = workflow.run(job, context)
+    assert result.status.value == ("FAILED" if fault else "COMPLETED")
+    assert (scratch / ".caddforge-retain").exists() == fault
+    assert (root/"results"/worker.OUTPUT_NAME/MANIFEST_NAME).exists() != fault
+    if fault:
+        assert (Path(result.extra["retained_scratch"]) / "recovery.json").is_file()
+
+
+@pytest.mark.parametrize("cofactor", [True, False])
+def test_reconstruction_requires_new_atom_maps(tmp_path, cofactor):
+    complex_path, ligand, _ = generated_input(tmp_path, contacting=True, ligand_smiles="CCO")
+    options = {"cofactors": [{"residue_index": 0, "chemistry_path": ligand, "atom_map_path": ligand}]} if cofactor else {"ligand_atom_map_path": ligand}
+    with pytest.raises(ValueError, match="before generating atom maps"):
+        MinimizeConfig(complex_pdb_path=complex_path, ligand_path=ligand, terminal_oxt="reconstruct", **options)

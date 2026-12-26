@@ -213,6 +213,14 @@ class MinimizeConfig(BaseConfig):
                 "already contains the ligand parameters"
             )
         if self.terminal_oxt == "reconstruct" and (
+            self.ligand_atom_map_path is not None
+            or any(component.atom_map_path is not None for component in self.cofactors)
+        ):
+            raise ValueError(
+                "Reconstruct terminal OXT before generating atom maps. Supply the repaired "
+                "structure and matching maps with terminal_oxt=require."
+            )
+        if self.terminal_oxt == "reconstruct" and (
             self.amber_topology_path is not None or self.protein_states_path is not None
         ):
             raise ValueError(

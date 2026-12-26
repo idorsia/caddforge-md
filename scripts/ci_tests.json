@@ -13,6 +13,8 @@
     "tests/test_cluster_representative_workflow.py",
     "tests/test_cluster_complexes.py",
     "tests/test_ligand_parameters.py::test_graph_digest_covers_order_charge_and_bonds",
+    "tests/test_ligand_parameters.py::test_allocated_publication_commits_manifest_last",
+    "tests/test_ligand_parameters.py::test_reconstruction_requires_new_atom_maps",
     "tests/test_ligand_parameters.py::test_config_and_tool_registration",
     "tests/test_minimize_preparation.py::test_terminal_oxt_repair_records_alias_and_proton_removal",
     "tests/test_minimize_workflow.py::test_tool_entrypoint_and_example_are_discoverable",

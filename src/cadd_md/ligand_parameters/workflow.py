@@ -11,14 +11,15 @@ from __future__ import annotations
 
 import logging
 import traceback
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from caddforge.core.execution import default_run_directory, persist_config
 from caddforge.core.job import Job, JobStatus
-from caddforge.core.job_registry import record_job, update_status
+from caddforge.core.job_registry import record_job
+from caddforge.core.artifact_sync import publish_closed_tree
+from caddforge.core.filesystem import copy_verified
 from caddforge.core.result import Result
 from caddforge.core.runtime_context import RuntimeContext, context_from_job
 from caddforge.core.workflow import Workflow
@@ -27,7 +28,7 @@ from cadd_md.structure_contract import sha256_file, write_record
 from cadd_md.trajectory_common import TrajectoryWorkflowMixin
 
 from .config import LigandParametersConfig
-from .core import FRCMOD_NAME, MANIFEST_NAME, MOL2_NAME, generate_ligand_parameters
+from .core import FILES, FRCMOD_NAME, MANIFEST_NAME, MOL2_NAME, generate_ligand_parameters
 
 logger = logging.getLogger(__name__)
 OUTPUT_NAME = "ligand_parameters"
@@ -73,9 +74,8 @@ class LigandParametersWorkflow(TrajectoryWorkflowMixin, Workflow):
         output_dir = results_dir / OUTPUT_NAME
         work_output = output_dir if work_root == run_dir else work_root / OUTPUT_NAME
         work_output.mkdir(parents=True, exist_ok=True)
-        job.status = JobStatus.RUNNING
-        job.started_at = datetime.now(timezone.utc)
-        update_status(job.id, JobStatus.RUNNING, started_at=job.started_at, registry_path=self.config.registry_path)
+        if context.allocated_runtime:
+            context.retain_scratch("Ligand parameter publication pending")
         metrics: dict[str, float | int | str] = {}
         extra: dict[str, Any] = {}
         status = JobStatus.FAILED
@@ -107,10 +107,26 @@ class LigandParametersWorkflow(TrajectoryWorkflowMixin, Workflow):
             metrics["error"] = f"{type(error).__name__}: {error}"
             write_record(work_output / "failure.json", {"error": metrics["error"], "traceback": traceback.format_exc()})
         if work_output != output_dir:
-            if not self._copy_partial_output(work_output, output_dir):
+            try:
+                if output_dir.exists():
+                    raise FileExistsError(f"Refusing to overwrite {output_dir}")
+                commit = work_root / MANIFEST_NAME
+                if status == JobStatus.COMPLETED:
+                    (work_output / MANIFEST_NAME).rename(commit)
+                if not publish_closed_tree(work_output, output_dir).complete:
+                    raise OSError("Incomplete parameter data publication")
+                if status == JobStatus.COMPLETED:
+                    for key, name in FILES.items():
+                        if sha256_file(output_dir / name) != manifest[key]["sha256"]:
+                            raise OSError(f"Published checksum mismatch for {name}")
+                    copy_verified(commit, output_dir / MANIFEST_NAME)
+            except OSError as error:
+                logger.exception("Could not publish ligand parameters")
                 status = JobStatus.FAILED
-                metrics["error"] = "Output copyback failed; recover artifacts from retained_scratch"
-                extra["retained_scratch"] = str(work_output)
+                metrics["error"] = f"Parameter publication failed: {error}"
+                extra["retained_scratch"] = str(work_root)
+                context.retain_scratch(metrics["error"])
+                write_record(work_root / "recovery.json", {"destination": str(output_dir), "reason": str(error)})
                 output_dir = work_output
         paths: dict[str, Path] = {"output_dir": output_dir}
         if status == JobStatus.COMPLETED:
@@ -124,8 +140,6 @@ class LigandParametersWorkflow(TrajectoryWorkflowMixin, Workflow):
         paths["result_record"] = record_path
         result = Result(job.id, self.tool_name, status, metrics=metrics, paths=paths, extra=extra)
         result.save(record_path)
-        job.status = status
-        job.finished_at = datetime.now(timezone.utc)
-        update_status(job.id, status, finished_at=job.finished_at, registry_path=self.config.registry_path)
-        job.save_metadata(run_dir / "metadata.json")
+        if context.allocated_runtime and "retained_scratch" not in extra:
+            context.request_scratch_cleanup()
         return result
