@@ -71,9 +71,17 @@ def converted_clock(reader: Any) -> dict[str, float | int]:
     ratio = Fraction(float(first / dt)).limit_denominator(1000000)
     if abs(ratio.numerator) + ratio.denominator * (len(reader) - 1) >= 2**31:
         raise ValueError("DCD clock exceeds integer range")
+    import numpy as np
+
+    previous = -math.inf
     for index, ts in enumerate(reader):
-        if not math.isclose(
-            ts.time, (index + float(ratio)) * dt, rel_tol=2e-7, abs_tol=1e-7
+        # Only accept timestamps recoverable at the recorded XTC precision.
+        expected = (index + float(ratio)) * dt
+        if (
+            not previous < ts.time
+            or not math.isfinite(ts.time)
+            or np.float32(expected) != np.float32(ts.time)
         ):
             raise ValueError("Irregular clock cannot be represented in DCD")
+        previous = ts.time
     return dict(dt=dt, istart=ratio.numerator, nsavc=ratio.denominator)

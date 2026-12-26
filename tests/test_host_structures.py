@@ -329,3 +329,15 @@ def test_truncated_conversion(tmp_path, source_fmt, target_fmt):
         workflow._process_trajectory(
             tmp_path / ("out." + target_fmt), tmp_path / "output.pdb"
         )
+
+
+@pytest.mark.parametrize(
+    "offsets",
+    [[0.0, 0.0, 0.25], [0.0, 0.0625, 0.3125, 0.375], [0.0, 0.125, 0.125, 0.375]],
+)
+def test_large_epoch_does_not_hide_irregular_intervals(offsets):
+    from types import SimpleNamespace
+    from cadd_md.frame_clock import converted_clock
+
+    with pytest.raises(ValueError, match="Irregular"):
+        converted_clock([SimpleNamespace(time=1_000_000 + t) for t in offsets])
