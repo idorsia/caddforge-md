@@ -105,7 +105,11 @@ def main() -> None:
         molecule = Chem.AddHs(Chem.MolFromSmiles(smiles))
         if AllChem.EmbedMolecule(molecule, randomSeed=2026) != 0:
             raise ValueError(label)
-        AllChem.MMFFOptimizeMolecule(molecule)
+        status = AllChem.MMFFOptimizeMolecule(molecule)
+        if status < 0:
+            raise ValueError(f"MMFF setup failed for {label}")
+        if status:
+            print("MMFF reached iteration limit. Keeping the fixed starting geometry.")
         inputs = set()
         samples = []
         for repeat in range(3):

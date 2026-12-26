@@ -150,7 +150,8 @@ are raw minus formal charge in e.
 | Hexadecane | −0.004002 | Normalize |
 | Eicosane | +0.001002 | Normalize |
 
-All 24 SQM optimizations reported convergence. In each run the pre-BCC AC,
+MMFF reached its iteration limit for eicosane. The same starting geometry was
+retained across runs. All 24 SQM optimizations reported convergence. In each run the pre-BCC AC,
 post-BCC AC and raw MOL2 sums agreed at six decimal places. Large residuals
 therefore arose upstream of final MOL2 formatting. SQM printed individual
 Mulliken charges to three decimals. This comparison cannot isolate the exact
