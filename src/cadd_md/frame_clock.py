@@ -190,13 +190,31 @@ def converted_clock(reader: Any) -> dict[str, float | int]:
             if not clipped:
                 raise ValueError("Irregular clock cannot be represented in DCD")
             polygon = clipped
-    first += sum(x for x, _ in polygon) / len(polygon)
-    last += sum(y for _, y in polygon) / len(polygon)
-    dt = (last - first) / (len(reader) - 1)
-    max_denominator = int((2**31 - 1) / (abs(first / dt) + len(reader) - 1))
+    # DCD represents the epoch in integer integration steps. Choose a
+    # rational inside the polygon's range of epoch/spacing ratios, then
+    # intersect that line with the polygon to refit the spacing.
+    n = len(reader) - 1
+    ratios = [(first + x) / (dt + (y - x) / n) for x, y in polygon]
+    middle = (min(ratios) + max(ratios)) / 2
+    max_denominator = int((2**31 - 1) / (abs(middle) + n))
     if max_denominator < 1:
         raise ValueError("DCD clock exceeds integer range")
-    ratio = Fraction(first / dt).limit_denominator(max_denominator)
+    ratio = Fraction(middle).limit_denominator(max_denominator)
+    r = float(ratio)
+    spacing = []
+    x, y = polygon[-1]
+    prior = (first - r * dt) + x - r * (y - x) / n
+    for u, v in polygon:
+        current = (first - r * dt) + u - r * (v - u) / n
+        if current == 0:
+            spacing.append(dt + (v - u) / n)
+        if (prior < 0) != (current < 0):
+            fraction = prior / (prior - current)
+            spacing.append(dt + ((y - x) + fraction * ((v - u) - (y - x))) / n)
+        x, y, prior = u, v, current
+    if not spacing:
+        raise ValueError("Irregular or unrepresentable DCD clock")
+    dt = (min(spacing) + max(spacing)) / 2
     for i, ts in enumerate(reader):
         if np.float32((i + float(ratio)) * dt) != np.float32(ts.time):
             raise ValueError("Irregular or unrepresentable DCD clock")

@@ -500,7 +500,7 @@ def test_fractional_xtc_epoch_is_regular_at_storage_precision():
     from cadd_md.frame_clock import converted_clock
 
     clock = converted_clock(
-        [SimpleNamespace(time=np.float32(2.666 + 1.5 * i)) for i in range(6)]
+        [SimpleNamespace(time=np.float32(2.666 + 1.5 * i)) for i in range(100001)]
     )
     assert clock["dt"] == pytest.approx(1.5)
 
