@@ -314,13 +314,14 @@ class ExtractFramesWorkflow(TrajectoryWorkflowMixin, Workflow):
             "output_structure": output_structure,
         }
 
+        from cadd_md.frame_clock import save_selection
         if int(trajectory.n_frames) > 1:
             output_trajectory = output_dir / ("frames.xtc" if getattr(self, "_portable", False) else self._output_trajectory_filename())
             if getattr(self, "_portable", False):
                 from cadd_md.frame_clock import write_selected_xtc
                 write_selected_xtc(output_trajectory, extracted_trajectory, steps)
             else:
-                extracted_trajectory.save(str(output_trajectory))
+                save_selection(output_trajectory, extracted_trajectory, self.config.trajectory_path, selected)
             payload["output_trajectory"] = output_trajectory
 
         if self.config.write_per_frame_pdbs:
@@ -338,7 +339,7 @@ class ExtractFramesWorkflow(TrajectoryWorkflowMixin, Workflow):
             protein_traj[0].save_pdb(str(protein_structure))
             if int(trajectory.n_frames) > 1:
                 protein_trajectory = output_dir / self._protein_trajectory_filename()
-                protein_traj.save(str(protein_trajectory))
+                save_selection(protein_trajectory, protein_traj, self.config.trajectory_path, selected)
                 payload["protein_trajectory"] = protein_trajectory
             payload["protein_structure"] = protein_structure
 

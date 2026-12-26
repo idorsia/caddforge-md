@@ -10,17 +10,8 @@ from typing import Any
 def dcd_clock(reader: Any) -> dict[str, float | int]:
     """Return the CHARMM DCD writer arguments in MDAnalysis units."""
     dcd = reader._file
+    _verify_size(dcd, Path(reader.filename))
     header = dcd.header
-    path = Path(reader.filename)
-    with path.open("rb") as source:
-        marker = source.read(4)
-        order = "little" if int.from_bytes(marker, "little") == 84 else "big"
-        if int.from_bytes(marker, order) != 84 or source.read(4) != b"CORD":
-            raise ValueError("Unsupported DCD header")
-        declared = int.from_bytes(source.read(4), order)
-    size = dcd._header_size + dcd._firstframesize + (len(reader) - 1) * dcd._framesize
-    if declared != len(reader) or size != path.stat().st_size:
-        raise ValueError("DCD frame count or file size disagrees with header")
     options = dict(
         dt=float(reader.dt), istart=int(header["istart"]), nsavc=int(header["nsavc"])
     )
@@ -29,20 +20,80 @@ def dcd_clock(reader: Any) -> dict[str, float | int]:
     return options
 
 
+def _verify_size(dcd: Any, path: Path) -> None:
+    """Keep integrity checks independent of physical clock availability."""
+    with path.open("rb") as source:
+        marker = source.read(4)
+        order = "little" if int.from_bytes(marker, "little") == 84 else "big"
+        if int.from_bytes(marker, order) != 84 or source.read(4) != b"CORD":
+            raise ValueError("Unsupported DCD header")
+        declared = int.from_bytes(source.read(4), order)
+    size = dcd._header_size + dcd._firstframesize + (dcd.n_frames - 1) * dcd._framesize
+    if declared != dcd.n_frames or size != path.stat().st_size:
+        raise ValueError("DCD frame count or file size disagrees with header")
+
+
 def restore_time(trajectory: Any, path: Path) -> None:
-    """Use the same DCD time model as the centering workflow."""
+    """Recover CHARMM DCD time or mark an absent clock explicitly."""
     if path.suffix.lower() != ".dcd":
         return
     import numpy as np
-    from MDAnalysis.coordinates.DCD import DCDReader
+    from MDAnalysis.lib.formats.libdcd import DCDFile
+    from MDAnalysis.units import convert
 
-    with DCDReader(str(path)) as reader:
-        if len(reader) != trajectory.n_frames or reader.n_atoms != trajectory.n_atoms:
+    with DCDFile(str(path)) as source:
+        _verify_size(source, path)
+        header = source.header
+        if (
+            source.n_frames != trajectory.n_frames
+            or header["natoms"] != trajectory.n_atoms
+        ):
             raise ValueError("DCD dimensions disagree between readers")
-        clock = dcd_clock(reader)
+        delta = convert(header["delta"], "AKMA", "ps")
+        if header["nsavc"] <= 0 or not math.isfinite(delta) or delta <= 0:
+            trajectory.time = np.full(source.n_frames, np.nan)
+            return
         trajectory.time = (
-            np.arange(len(reader)) + clock["istart"] / clock["nsavc"]
-        ) * clock["dt"]
+            np.arange(source.n_frames, dtype=float) * header["nsavc"] + header["istart"]
+        ) * delta
+
+
+def save_selection(path: Path, trajectory: Any, source: Path, selection: Any) -> None:
+    """Keep strided DCD clocks and cells when writing standalone selections."""
+    if path.suffix.lower() != ".dcd":
+        trajectory.save(str(path))
+        return
+    import MDAnalysis as mda
+
+    if not selection.known_clock:
+        # Preserve missing time instead of substituting the writer's default 1 ps.
+        clock = dict(dt=0.0, istart=0, nsavc=1)
+    elif source.suffix.lower() == ".dcd":
+        with mda.coordinates.DCD.DCDReader(str(source)) as reader:
+            clock = dcd_clock(reader)
+        first, second = selection.original_indices[:2]
+        stride = second - first
+        if stride <= 0:
+            raise ValueError("DCD output requires increasing frames")
+        clock["istart"] += first * clock["nsavc"]
+        clock["nsavc"] *= stride
+        clock["dt"] *= stride
+    else:
+        from types import SimpleNamespace
+
+        clock = converted_clock(
+            [SimpleNamespace(time=float(t)) for t in trajectory.time]
+        )
+    output = mda.Universe.empty(trajectory.n_atoms, trajectory=True)
+    with mda.Writer(str(path), trajectory.n_atoms, **clock) as writer:
+        for i, xyz in enumerate(trajectory.xyz):
+            output.atoms.positions = xyz * 10
+            if trajectory.unitcell_lengths is not None:
+                output.dimensions = [
+                    *(trajectory.unitcell_lengths[i] * 10),
+                    *trajectory.unitcell_angles[i],
+                ]
+            writer.write(output.atoms)
 
 
 def verify_xtc(path: Path, frames: int) -> None:

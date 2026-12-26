@@ -173,7 +173,7 @@ class CenterAndAlignWorkflow(Workflow):
 
             output_trajectory = output_work_dir / self._output_trajectory_filename()
             output_structure = output_work_dir / self._output_structure_filename()
-            self._publish_mapping = ("host_review" in job.metadata or "gui_contract_version" in job.metadata) and self.config.trajectory_path.suffix.lower() in {".xtc", ".dcd"} and output_trajectory.suffix.lower() == self.config.trajectory_path.suffix.lower()
+            self._publish_mapping = ("host_review" in job.metadata or "gui_contract_version" in job.metadata) and self.config.trajectory_path.suffix.lower() in {".xtc", ".dcd"} and output_trajectory.suffix.lower() in {".xtc", ".dcd"}
             report_stage("transform_trajectory", summary="Transform trajectory")
             process_payload = self._process_trajectory(output_trajectory, output_structure)
 
@@ -279,6 +279,8 @@ class CenterAndAlignWorkflow(Workflow):
 
         source_format = self.config.trajectory_path.suffix.lower()
         destination_format = output_trajectory.suffix.lower()
+        if destination_format == ".dcd" and source_format not in {".xtc", ".dcd"}:
+            raise ValueError("DCD output requires a verified DCD or XTC clock")
         clock = {}
         if source_format == ".dcd":
             clock = dcd_clock(universe.trajectory)

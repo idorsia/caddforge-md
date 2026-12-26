@@ -50,7 +50,7 @@ class SelectedTrajectory:
 
     trajectory: Any
     original_indices: list[int]
-    original_times_ps: list[float]
+    original_times_ps: list[float | None]
     known_clock: bool = True
 
 
@@ -95,7 +95,7 @@ def validate_exactly_one_cluster_selector(*, last_ns: float | None = None, frame
         raise ValueError("Configure exactly one of last_ns or frame_slice.")
 
 
-def resolve_frame_indices(selection: FrameSelection, times_ps: list[float] | np.ndarray, n_frames: int) -> list[int]:
+def resolve_frame_indices(selection: FrameSelection, times_ps: list[float] | np.ndarray, n_frames: int, *, tolerance_ps: float = 0.0) -> list[int]:
     """Resolve a frame-selection request into concrete trajectory indices."""
 
     if n_frames <= 0:
@@ -113,7 +113,7 @@ def resolve_frame_indices(selection: FrameSelection, times_ps: list[float] | np.
         if not np.all(np.isfinite(time_array)) or np.any(np.diff(time_array)<=0):
             raise ValueError("last_ns requires a finite increasing physical clock")
         cutoff_ps = float(time_array[-1]) - selection.last_ns * 1000.0
-        indices = np.where(time_array >= cutoff_ps)[0].astype(int).tolist()
+        indices = np.where(time_array >= cutoff_ps - tolerance_ps)[0].astype(int).tolist()
         if not indices:
             raise ValueError(f"last_ns={selection.last_ns} selected no frames.")
         return indices
@@ -138,11 +138,14 @@ def load_selected_trajectory(topology_path: Path | Any, trajectory_path: Path, s
     trajectory = md.load(str(trajectory_path), top=topology)
     from .frame_clock import restore_time
     restore_time(trajectory, trajectory_path)
-    indices = resolve_frame_indices(selection, trajectory.time, int(trajectory.n_frames))
+    # CHARMM stores the integration step in float32. Bound cutoff error
+    # by duration, independent of the absolute start of the trajectory.
+    tolerance = (selection.last_ns or 0) * 1000 * np.finfo(np.float32).eps if trajectory_path.suffix.lower() == ".dcd" else 0.0
+    indices = resolve_frame_indices(selection, trajectory.time, int(trajectory.n_frames), tolerance_ps=tolerance)
     selected = trajectory[indices]
     times_ps = [float(trajectory.time[index]) for index in indices]
     known = bool(np.all(np.isfinite(trajectory.time)) and np.all(np.diff(trajectory.time) > 0))
-    return SelectedTrajectory(trajectory=selected, original_indices=indices, original_times_ps=times_ps, known_clock=known)
+    return SelectedTrajectory(trajectory=selected, original_indices=indices, original_times_ps=times_ps if known else [None] * len(indices), known_clock=known)
 
 
 def protein_atom_indices(trajectory: Any, ligand_resname: str | None) -> np.ndarray:

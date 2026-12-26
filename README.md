@@ -2330,3 +2330,17 @@ dependencies.
 Explicit ligand maps require a complex and template checksum and nonempty,
 one-to-one pairs of PDB serials and zero-based template indices. The worker
 also checks actual heavy-atom coverage, elemental identity and connectivity.
+
+### Trajectory clocks (unreleased)
+
+For CHARMM DCD input, extraction and clustering use the recorded integration
+step, initial step and saving interval. A 5 ps window ending at 15 ps includes
+the 10 ps frame. For missing spacing use an explicit frame index or slice in
+the standalone workflows. Unknown times are null and cannot support a
+physical-time request. Portable selections require a verified clock.
+Strided DCD exports adjust the initial step and interval. For irregular XTC
+timestamps keep XTC output. DCD conversion requires a regular clock.
+When centering converts XTC to DCD, the frame map preserves the original
+simulation steps separately from the DCD indexing clock. Keep any replica
+manifest with the trajectory. A continuous indexing clock cannot establish
+physical continuity across replica boundaries.

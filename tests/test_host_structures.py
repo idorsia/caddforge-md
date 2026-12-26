@@ -341,3 +341,118 @@ def test_large_epoch_does_not_hide_irregular_intervals(offsets):
 
     with pytest.raises(ValueError, match="Irregular"):
         converted_clock([SimpleNamespace(time=1_000_000 + t) for t in offsets])
+
+
+@pytest.mark.parametrize("fmt,target", [("dcd", "dcd"), ("dcd", "xtc"), ("xtc", "dcd")])
+def test_center_transformed_clock_and_order(tmp_path, fmt, target):
+    import MDAnalysis as mda
+    from cadd_md.center_and_align.workflow import (
+        CenterAndAlignConfig,
+        CenterAndAlignWorkflow,
+    )
+
+    pdb, source = sample(tmp_path, fmt)
+    atoms = mda.Universe(str(pdb))
+    options = dict(dt=5, istart=2500, nsavc=2500) if fmt == "dcd" else {}
+    with mda.Writer(str(source), 3, **options) as writer:
+        for i in range(3):
+            atoms.atoms.positions = [[2, 0, i], [4, 0, i], [6, 0, i]]
+            atoms.dimensions = [20 + 2 * i, 20, 20, 90, 90, 90]
+            atoms.trajectory.ts.time = 5 + 5 * i
+            writer.write(atoms.atoms)
+    wf = CenterAndAlignWorkflow(
+        CenterAndAlignConfig(
+            topology_path=pdb,
+            trajectory_path=source,
+            unwrap=False,
+            keep_selection="index 0 2",
+        )
+    )
+    wf._publish_mapping = True
+    out, top = tmp_path / ("transformed." + target), tmp_path / "transformed.pdb"
+    wf._process_trajectory(out, top)
+    result = mda.Universe(str(top), str(out))
+    assert list(result.atoms.chainIDs) == ["A", "C"]
+    assert len(result.trajectory) == 3
+    for i, ts in enumerate(result.trajectory):
+        assert ts.time == pytest.approx(5 + 5 * i, rel=2e-7)
+        np.testing.assert_allclose(ts.dimensions[:3], [20 + 2 * i, 20, 20], atol=0.001)
+        np.testing.assert_allclose(
+            ts.positions, [[8 + i, 10, 10], [12 + i, 10, 10]], atol=0.0051
+        )
+    meta = json.loads((tmp_path / "atom_map.json").read_text())
+    assert meta["time_source"] == ("XTC frame" if fmt == "xtc" else "CHARMM DCD header")
+    with (tmp_path / "frames.csv").open() as f:
+        frames = list(csv.DictReader(f))
+    assert [float(r["time_ps"]) for r in frames] == pytest.approx([5, 10, 15], rel=2e-7)
+    if fmt == "xtc":
+        assert meta["clock_role"] == "output indexing"
+        assert [int(r["step"]) for r in frames] == [0, 0, 0]
+
+
+@pytest.mark.parametrize("spacing", [True, False])
+def test_dcd_window_and_unknown_time(tmp_path, spacing):
+    import struct
+    import MDAnalysis as mda
+    from cadd_md.extract_frames.workflow import (
+        ExtractFramesConfig,
+        ExtractFramesWorkflow,
+    )
+    from cadd_md.cluster_representative.workflow import (
+        ClusterRepresentativeConfig,
+        ClusterRepresentativeWorkflow,
+    )
+
+    pdb, source = sample(tmp_path, "dcd")
+    data = bytearray(source.read_bytes())
+    struct.pack_into("=ii", data, 12, 2500, 2500 if spacing else 0)
+    source.write_bytes(data)
+    for cls, config, operation, opts in [
+        (ExtractFramesWorkflow, ExtractFramesConfig, "_process_frames", {}),
+        (
+            ClusterRepresentativeWorkflow,
+            ClusterRepresentativeConfig,
+            "_process_clustering",
+            {"cluster_selection": "all"},
+        ),
+    ]:
+
+        def run(**selection):
+            workflow = cls(
+                config(
+                    topology_path=pdb,
+                    trajectory_path=source,
+                    extract_selection="all",
+                    **opts,
+                    **selection,
+                )
+            )
+            return getattr(workflow, operation)(tmp_path)
+
+        if not spacing:
+            with pytest.raises(ValueError, match="physical clock"):
+                run(last_ns=0.005)
+        else:
+            window = run(last_ns=0.005)
+            if not opts:
+                assert window["original_frame_indices"] == [1, 2]
+                assert window["original_times_ps"] == pytest.approx([10, 15], rel=2e-7)
+            else:
+                assert window["frames_clustered"] == 2
+                assert window["representative_original_frame_index"] == 1
+                assert window["representative_time_ns"] == pytest.approx(0.01, rel=2e-7)
+        subset = run(frame_slice={"start": 0, "step": 2})
+        if not opts:
+            assert subset["original_frame_indices"] == [0, 2]
+            if not spacing:
+                assert subset["original_times_ps"] == [None, None]
+            else:
+                out = mda.Universe(str(pdb), str(subset["output_trajectory"]))
+                assert [ts.time for ts in out.trajectory] == pytest.approx(
+                    [5, 15], rel=2e-7
+                )
+                np.testing.assert_allclose(
+                    out.trajectory[1].positions[:, 2], [2] * 3, atol=1e-5
+                )
+        elif not spacing:
+            assert subset["representative_time_ns"] is None
