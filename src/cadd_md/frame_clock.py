@@ -152,28 +152,54 @@ def converted_clock(reader: Any) -> dict[str, float | int]:
         raise ValueError("DCD conversion requires increasing time")
     import numpy as np
 
-    # The observed endpoint slope alone may be perturbed by rounding.
-    # A regular clock must admit a single origin for all observations.
-    lower, upper = -math.inf, math.inf
+    # Fit the first and last *unrounded* timestamp jointly. Each stored
+    # float32 observation clips the feasible polygon by two half-planes.
+    # Use offsets around the endpoint line for large absolute time origins.
+    def bounds(value: float) -> tuple[float, float]:
+        t = np.float32(value)
+        return (
+            (float(np.nextafter(t, np.float32(-np.inf))) - value) / 2,
+            (float(np.nextafter(t, np.float32(np.inf))) - value) / 2,
+        )
+
+    left, right = bounds(first)
+    bottom, top = bounds(last)
+    polygon = [(left, bottom), (right, bottom), (right, top), (left, top)]
     previous = -math.inf
     for index, ts in enumerate(reader):
-        value = np.float32(ts.time)
-        if not np.isfinite(value) or not previous < value:
+        value = float(ts.time)
+        if not math.isfinite(value) or value <= previous:
             raise ValueError("Irregular clock cannot be represented in DCD")
-        below = float(np.nextafter(value, np.float32(-np.inf)))
-        above = float(np.nextafter(value, np.float32(np.inf)))
-        lower = max(lower, (below + float(value)) / 2 - index * dt)
-        upper = min(upper, (above + float(value)) / 2 - index * dt)
         previous = value
-    if lower >= upper:
-        raise ValueError("Irregular clock cannot be represented in DCD")
-    origin = first if lower < first < upper else (lower + upper) / 2
-    max_denominator = int((2**31 - 1) / (abs(origin / dt) + len(reader) - 1))
+        if index in (0, len(reader) - 1):
+            continue
+        weight = index / (len(reader) - 1)
+        offset = value - (first + index * dt)
+        for direction, limit in zip((-1, 1), bounds(value)):
+            clipped = []
+            x, y = polygon[-1]
+            prior = direction * ((1 - weight) * x + weight * y - offset - limit)
+            for u, v in polygon:
+                current = direction * ((1 - weight) * u + weight * v - offset - limit)
+                if (prior < 0) != (current < 0):
+                    fraction = prior / (prior - current)
+                    clipped.append((x + fraction * (u - x), y + fraction * (v - y)))
+                if current < 0:
+                    clipped.append((u, v))
+                x, y, prior = u, v, current
+            if not clipped:
+                raise ValueError("Irregular clock cannot be represented in DCD")
+            polygon = clipped
+    first += sum(x for x, _ in polygon) / len(polygon)
+    last += sum(y for _, y in polygon) / len(polygon)
+    dt = (last - first) / (len(reader) - 1)
+    max_denominator = int((2**31 - 1) / (abs(first / dt) + len(reader) - 1))
     if max_denominator < 1:
         raise ValueError("DCD clock exceeds integer range")
-    ratio = Fraction(origin / dt).limit_denominator(max_denominator)
-    if not lower < float(ratio) * dt < upper:
-        raise ValueError("Irregular or unrepresentable DCD clock")
+    ratio = Fraction(first / dt).limit_denominator(max_denominator)
+    for i, ts in enumerate(reader):
+        if np.float32((i + float(ratio)) * dt) != np.float32(ts.time):
+            raise ValueError("Irregular or unrepresentable DCD clock")
     return dict(dt=dt, istart=ratio.numerator, nsavc=ratio.denominator)
 
 

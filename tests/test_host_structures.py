@@ -503,3 +503,16 @@ def test_fractional_xtc_epoch_is_regular_at_storage_precision():
         [SimpleNamespace(time=np.float32(2.666 + 1.5 * i)) for i in range(6)]
     )
     assert clock["dt"] == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize("start,count", [(0, 10), (0.1, 7), (5, 100)])
+def test_float32_endpoint_rounding_does_not_change_uniform_spacing(start, count):
+    from types import SimpleNamespace
+    from cadd_md.frame_clock import converted_clock
+
+    times = np.float32(start + np.arange(count) * 0.1)
+    clock = converted_clock([SimpleNamespace(time=t) for t in times])
+    assert clock["dt"] == pytest.approx(0.1, rel=2e-7)
+    assert clock["istart"] / clock["nsavc"] * clock["dt"] == pytest.approx(
+        start, rel=2e-7
+    )
