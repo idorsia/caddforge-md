@@ -162,7 +162,7 @@ def test_tool_entrypoint_and_example_are_discoverable(monkeypatch):
         project["project"]["entry-points"]["caddforge.tools"]["md-minimize"]
         == "cadd_md.tool:MinimizeTool"
     )
-    monkeypatch.setenv("CADD_FORGE_DEV_PLUGINS", "cadd_md.tool:MinimizeTool")
+    monkeypatch.delenv("CADD_FORGE_DEV_PLUGINS", raising=False)
     spec = get_tool("md", "minimize")
     assert spec.config_cls is MinimizeConfig
     example = yaml.safe_load(yaml.safe_dump(spec.config_cls.example_dict()))
@@ -176,7 +176,7 @@ def test_cli_configuration_and_local_execution(workflow, monkeypatch, tmp_path):
     from typer.testing import CliRunner
     from caddforge.cli.main import app
 
-    monkeypatch.setenv("CADD_FORGE_DEV_PLUGINS", "cadd_md.tool:MinimizeTool")
+    monkeypatch.delenv("CADD_FORGE_DEV_PLUGINS", raising=False)
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
     shown = runner.invoke(app, ["show-config", "md", "minimize"])
@@ -235,7 +235,7 @@ def test_scatter_collect_filter_preserves_ligand_and_pose_provenance(
     from caddforge.pipeline.spec import PipelineSpec
     from cadd_md.structure_contract import write_pdb_subset
 
-    monkeypatch.setenv("CADD_FORGE_DEV_PLUGINS", "cadd_md.tool:MinimizeTool")
+    monkeypatch.delenv("CADD_FORGE_DEV_PLUGINS", raising=False)
     structure = read_pdb(workflow.config.complex_pdb_path)
     protein_path = tmp_path / "receptor.pdb"
     write_pdb_subset(
@@ -373,7 +373,8 @@ from caddforge.plugins import get_tool
 assert get_tool("md", "minimize").config_cls.example_dict()["mode"] == "ligand_only"
 assert "openmm" not in sys.modules
 """
-    environment = dict(os.environ, CADD_FORGE_DEV_PLUGINS="cadd_md.tool:MinimizeTool")
+    environment = dict(os.environ)
+    environment.pop("CADD_FORGE_DEV_PLUGINS", None)
     result = subprocess.run(
         [sys.executable, "-c", script], env=environment, capture_output=True, text=True
     )
