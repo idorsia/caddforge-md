@@ -516,3 +516,14 @@ def test_float32_endpoint_rounding_does_not_change_uniform_spacing(start, count)
     assert clock["istart"] / clock["nsavc"] * clock["dt"] == pytest.approx(
         start, rel=2e-7
     )
+
+
+@pytest.mark.parametrize("count,spacing", [(2, 0.0625), (2, 0.125), (3, 0.0625)])
+def test_float32_adjacent_times_keep_observed_spacing(count, spacing):
+    from types import SimpleNamespace
+    from cadd_md.frame_clock import converted_clock
+
+    times = np.float32(1_000_000 + np.arange(count) * spacing)
+    clock = converted_clock([SimpleNamespace(time=t) for t in times])
+    assert clock["dt"] == spacing
+    assert clock["istart"] * spacing / clock["nsavc"] == times[0]

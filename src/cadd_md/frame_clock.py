@@ -194,7 +194,22 @@ def converted_clock(reader: Any) -> dict[str, float | int]:
     # rational inside the polygon's range of epoch/spacing ratios, then
     # intersect that line with the polygon to refit the spacing.
     n = len(reader) - 1
-    ratios = [(first + x) / (dt + (y - x) / n) for x, y in polygon]
+    # Prefer the observed spacing, especially when it approaches one ULP.
+    budget = int((2**31 - 1) / (abs(first / dt) + n))
+    if budget >= 1:
+        observed = Fraction(first / dt).limit_denominator(budget)
+        if all(
+            np.float32((i + float(observed)) * dt) == np.float32(ts.time)
+            for i, ts in enumerate(reader)
+        ):
+            return dict(dt=dt, istart=observed.numerator, nsavc=observed.denominator)
+    ratios = [
+        (first + x) / (dt + (y - x) / n)
+        for x, y in polygon
+        if dt + (y - x) / n > 0
+    ]
+    if not ratios:
+        raise ValueError("Unrepresentable DCD clock")
     middle = (min(ratios) + max(ratios)) / 2
     max_denominator = int((2**31 - 1) / (abs(middle) + n))
     if max_denominator < 1:
