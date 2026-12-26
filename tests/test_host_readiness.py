@@ -173,3 +173,20 @@ def test_map_is_one_to_one_and_bound(mode, tmp_path):
     atom_map.write_text(json.dumps(dict(record, template_sha256="wrong")))
     with pytest.raises(ValueError, match="checksum"):
         config(**settings)
+
+
+def test_cuda_check_uses_target_runtime(monkeypatch, tmp_path):
+    from cadd_md.requirements import requirements
+
+    plan = requirements("inducia")
+    checks = tuple(c for c in plan.local if c.arguments == ("cuda",))
+    assert len(checks) == 1 and checks[0].required
+    helper = tmp_path / "caddforge-md-check"
+    helper.write_text('#!/bin/sh\ntest "$1" = cuda\n')
+    helper.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    gate = Requirements(local=checks, allocated=checks)
+    assert readiness(gate, "local").status == "ready"
+    assert readiness(gate, "allocated").status == "unknown"
+    helper.write_text("#!/bin/sh\nexit 1\n")
+    assert readiness(gate, "local").status == "blocked"

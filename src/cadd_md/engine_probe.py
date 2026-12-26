@@ -1,4 +1,4 @@
-"""Small target-local checks for Amber resources outside Python packaging."""
+"""Target-local checks for CUDA and Amber resources outside Python packaging."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 PROFILES = {
+    "openbpmd": ("protein.ff14SB", "water.tip3p", "gaff2"),
     "automatic": ("protein.ff14SB", "water.tip3p", "gaff2"),
     "gamd": ("protein.ff19SB", "water.opc", "gaff2"),
     "gaff": ("gaff2",),
@@ -17,6 +18,15 @@ PROFILES = {
 
 def main() -> int:
     """Check fixed Amber data and command signatures without running a simulation."""
+    if sys.argv[1:] == ["cuda"]:
+        import openmm
+
+        system = openmm.System()
+        system.addParticle(1.0)
+        integrator = openmm.VerletIntegrator(0.001)
+        platform = openmm.Platform.getPlatformByName("CUDA")
+        context = openmm.Context(system, integrator, platform)
+        return int(context.getPlatform().getName() != "CUDA")
     if len(sys.argv) != 2 or sys.argv[1] not in PROFILES:
         return 2
     profile = sys.argv[1]
@@ -38,8 +48,10 @@ def main() -> int:
         return 1
     prefix = Path(os.environ.get("AMBERHOME") or Path(command).resolve().parents[1])
     directory = prefix / "dat/leap/cmd"
-    for name in PROFILES[profile]:
-        path = directory / ("leaprc." + name)
+    paths = [directory / ("leaprc." + name) for name in PROFILES[profile]]
+    if profile == "openbpmd":
+        paths.append(directory.parent / "parm/frcmod.ions234lm_126_tip3p")
+    for path in paths:
         if (
             not path.is_file()
             or not path.stat().st_size

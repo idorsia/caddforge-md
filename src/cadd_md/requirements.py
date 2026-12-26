@@ -50,6 +50,7 @@ def amber(profile: str, *, conditional: bool = False) -> tuple[Requirement, ...]
             timeout_seconds=15,
             remedy="Activate the MD environment with parmchk2, sqm and Amber data for "
             + {
+                "openbpmd": "ff14SB/TIP3P/GAFF2 and frcmod.ions234lm_126_tip3p",
                 "automatic": "ff14SB/TIP3P/GAFF2",
                 "gamd": "ff19SB/OPC/GAFF2",
                 "gaff": "GAFF2",
@@ -82,6 +83,7 @@ def requirements(name: str) -> Requirements:
         package("openmmforcefields"),
         package("openff-units"),
     )
+    clustering = package("scikit-learn", ">=1.1.0")
     planning = ()
     if name == "fix-structure":
         planning = local = (engine,)
@@ -90,6 +92,8 @@ def requirements(name: str) -> Requirements:
     elif name in ("extract-frames", "cluster-representative"):
         planning = (analysis,)
         local = (analysis, traj, chemistry)
+        if name == "cluster-representative":
+            local += (clustering,)
     elif name in ("gamd", "minimize"):
         planning = (chemistry,)
         local = (
@@ -109,17 +113,19 @@ def requirements(name: str) -> Requirements:
         planning = (chemistry,)
         local = (engine, chemistry, traj, amber_io)
         if name != "openbpmd":
-            local += (*openff, package("openmmtools"), package("grand"))
+            local += (*openff, package("openmmtools"), package("grand"), clustering)
         if name == "grand":
             local += amber("gaff")
         else:
             local += (
                 analysis,
                 package("pandas"),
-                *amber("automatic"),
+                *amber("openbpmd"),
                 Requirement(
-                    kind="hardware",
-                    name="CUDA",
+                    kind="executable",
+                    name="caddforge-md-check",
+                    arguments=("cuda",),
+                    timeout_seconds=30,
                     remedy="Select a CUDA-capable OpenMM worker for bundled OpenBPMD",
                     administrator=True,
                 ),

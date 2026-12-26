@@ -2317,8 +2317,10 @@ AmberTools and the OpenFF scientific stack need separate provision, typically
 through conda-forge. Activate that environment before starting the host.
 The installed `caddforge-md-check` helper checks the parmchk2 usage signature,
 sqm availability and readable leaprc files under AMBERHOME or the executable
-prefix. Other command checks use help or version output. This cannot verify
-a working CUDA context, GAFF parameter coverage or arbitrary XML combinations.
+prefix. Other command checks use help or version output. OpenBPMD and Inducia additionally
+test creation of a one-particle CUDA context on the target and the required ion
+parameters. The check runs no integration steps. These probes cannot establish
+GAFF parameter coverage or arbitrary XML compatibility.
 For automatic preparation, review requires the AmberTools checks. With a
 validated prepared topology, coordinates and mapping, their absence alone
 does not prevent review. Use Core with `required_without_input` support for
