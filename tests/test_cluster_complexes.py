@@ -740,3 +740,17 @@ def test_cluster_id_prefix_namespaces_clustering_stages(make_config, campaign):
     assert representative["pose_file"] == f"ligands/{staged_id}.sdf"
     with pytest.raises(ValueError, match="cluster_id_prefix"):
         make_config(manifest, cluster_id_prefix="bad prefix")
+
+
+def test_no_comparable_sidechains_does_not_imply_identical_poses(make_config, campaign):
+    pocket = [
+        (chain, number, "GLY", [(atom, xyz) for atom, xyz in atoms if atom == "CA"])
+        for chain, number, _, atoms in receptor_atoms()
+    ]
+    for pose in ("p1", "p2"):
+        campaign.add(pose, residues=pocket)
+    _, result = run(make_config(campaign.manifest(), criteria={
+        "ligand_rmsd_angstrom": None, "pocket_ca_rmsd_angstrom": None,
+        "interaction_similarity": None, "sidechain_rmsd_angstrom": 1.0,
+    }))
+    assert len(set(assignment(result).values())) == 2

@@ -133,3 +133,38 @@ def test_config_and_tool_registration(tmp_path):
     assert any(port.config_field == "ligand_parameters_path" for port in MinimizeTool.input_ports)
     with pytest.raises(ValueError, match="not found"):
         MinimizeConfig(complex_pdb_path=ligand, ligand_path=ligand, ligand_parameters_path=tmp_path / "missing.json")
+
+
+@pytest.mark.external
+def test_reuse_carboxylate_with_original_ac_evidence(tmp_path):
+    from cadd_md.ligand_parameters import apply_ligand_parameters
+    from cadd_md.ligand_chemistry import load_authoritative_ligand
+
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    ligand = tmp_path / "acetate.sdf"
+    molecule = Chem.AddHs(Chem.MolFromSmiles("CC(=O)[O-]"))
+    assert AllChem.EmbedMolecule(molecule, randomSeed=2026) == 0
+    assert AllChem.MMFFOptimizeMolecule(molecule) == 0
+    with Chem.SDWriter(str(ligand)) as writer:
+        writer.write(molecule)
+    workflow = LigandParametersWorkflow(LigandParametersConfig(
+        ligand_path=ligand, run_directory=tmp_path / "params", registry_path=tmp_path / "db"
+    ))
+    result = workflow.run(workflow.prepare_job())
+    assert result.status.value == "COMPLETED", result.metrics
+    path = result.paths["ligand_parameters"]
+    for shift in (0.0, 3.0):
+        pose = load_authoritative_ligand(_shift_ligand(ligand, tmp_path / "copy.sdf", shift))
+        _, _, info = apply_ligand_parameters(path, pose, tmp_path / str(shift), residue_name="LIG")
+        assert abs(info["partial_charge_sum"] + 1) <= 1e-8
+    manifest = read_manifest(path)
+    for key, value in (("charges", "RESP"), ("forcefield", "GAFF"), ("net_charge", 1), ("atom_count", 8)):
+        path.write_text(json.dumps({**manifest, key: value}))
+        with pytest.raises(LigandParameterError):
+            apply_ligand_parameters(path, pose, tmp_path / key, residue_name="LIG")
+    path.write_text(json.dumps(manifest))
+    (path.parent / manifest["ac"]["file"]).write_text("")
+    with pytest.raises(LigandParameterError, match="digest"):
+        read_manifest(path)

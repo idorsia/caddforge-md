@@ -86,6 +86,11 @@ order. The pose coordinates replace the parameter conformer, and the result is
 validated like freshly generated parameters. All poses then share the charges of
 the parameterization conformer. See the MD guide in `caddforge-docs` for details.
 
+Keep the complete output directory together. The v2 manifest binds the source
+SDF, Antechamber AC evidence, MOL2 and FRCMOD by digest. Reuse checks the method,
+formal charge, ordered mapping and original bond evidence before inserting pose
+coordinates. Regenerate older bundles that lack this evidence.
+
 ```bash
 caddforge show-config md ligand-parameters
 caddforge run md ligand-parameters --config ligand_parameters.yaml
@@ -2368,3 +2373,14 @@ simulation steps separately from the DCD indexing clock. Keep any replica
 manifest with the trajectory. A continuous indexing clock cannot establish
 physical continuity across replica boundaries.
 Reverse slices retain original frame order and times in the manifest. Their DCD files use zero spacing because the format requires a forward clock.
+
+## Clustering complexes (`md/cluster-complexes`, unreleased)
+
+Run `caddforge show-config md cluster-complexes` to review the criteria and
+supply pose manifests with `pose_id`, `pose_file`, one-based
+`source_record_index` and `receptor_file`. Use
+`caddforge run md cluster-complexes --config clusters.yaml` to produce
+membership, pocket and representative tables. Complete linkage requires each
+pair to satisfy the available enabled criteria. A pair with no comparable
+enabled metric stays separate, including a side-chain-only comparison in a
+glycine pocket. Thresholds need application-specific validation.

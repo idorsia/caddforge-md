@@ -359,10 +359,10 @@ def _pair_metrics(
 
 
 def combined_distance(metrics: dict[str, float], config: ClusterComplexesConfig) -> float:
-    """``max(metric / threshold)`` over enabled criteria; unavailable metrics contribute 0."""
+    """``max(metric / threshold)`` over enabled criteria; no usable metric makes the pair incomparable."""
     criteria = config.criteria
     sidechain = "sidechain_rmsd" if criteria.sidechain_aggregate == "pooled" else "sidechain_max_residue_rmsd"
-    terms = [0.0]
+    terms = []
     for value, threshold in (
         (metrics["ligand_rmsd"], criteria.ligand_rmsd_angstrom),
         (metrics["pocket_ca_rmsd"], criteria.pocket_ca_rmsd_angstrom),
@@ -372,7 +372,7 @@ def combined_distance(metrics: dict[str, float], config: ClusterComplexesConfig)
             terms.append(value / threshold)
     if criteria.interaction_similarity is not None:
         terms.append((1.0 - metrics["interaction_similarity"]) / (1.0 - criteria.interaction_similarity))
-    return max(terms)
+    return max(terms, default=math.inf)
 
 
 def _link(

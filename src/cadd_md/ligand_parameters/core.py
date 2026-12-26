@@ -30,7 +30,10 @@ MANIFEST_KIND = "cadd_md.ligand_parameters"
 MANIFEST_NAME = "ligand_parameters.json"
 MOL2_NAME = "ligand.mol2"
 FRCMOD_NAME = "ligand.frcmod"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+SOURCE_NAME = "authoritative.sdf"
+AC_NAME = "commands/antechamber/ANTECHAMBER_AC.AC"
+FILES = {"mol2": MOL2_NAME, "frcmod": FRCMOD_NAME, "conformer": SOURCE_NAME, "ac": AC_NAME}
 
 
 class LigandParameterError(ValueError):
@@ -87,12 +90,12 @@ def generate_ligand_parameters(
     mol2, frcmod = directory / MOL2_NAME, directory / FRCMOD_NAME
     evidence = parameterize_gaff2(
         molecule,
-        sdf_path=directory / "authoritative.sdf",
+        sdf_path=directory / SOURCE_NAME,
         mol2_path=mol2,
         frcmod_path=frcmod,
         residue_name=residue_name,
         run=run,
-        ac_path=directory / "commands" / "antechamber" / "ANTECHAMBER_AC.AC",
+        ac_path=directory / AC_NAME,
         parmchk_forcefield="gaff2",
     )
     if "ATTN" in frcmod.read_text():
@@ -111,8 +114,7 @@ def generate_ligand_parameters(
         "net_charge": sum(atom.GetFormalCharge() for atom in molecule.GetAtoms()),
         "atom_count": molecule.GetNumAtoms(),
         "ligand_graph_sha256": ligand_graph_sha256(molecule),
-        "mol2": {"file": MOL2_NAME, "sha256": sha256_file(mol2)},
-        "frcmod": {"file": FRCMOD_NAME, "sha256": sha256_file(frcmod)},
+        **{key: {"file": name, "sha256": sha256_file(directory / name)} for key, name in FILES.items()},
         "mol2_atom_to_ligand_atom": {str(k): v for k, v in sorted(mapping.items())},
         "charge_conformer": "the ligand input conformer (antechamber/sqm geometry handling)",
         "source": source,
@@ -135,8 +137,12 @@ def read_manifest(path: Path) -> dict[str, Any]:
         raise LigandParameterError(f"Cannot read ligand parameters {path}: {error}") from error
     if manifest.get("kind") != MANIFEST_KIND or manifest.get("schema_version") != SCHEMA_VERSION:
         raise LigandParameterError(f"{path} is not a supported {MANIFEST_KIND} manifest")
-    for key in ("mol2", "frcmod"):
-        file = path.parent / manifest[key]["file"]
+    if manifest.get("forcefield") != "GAFF2" or manifest.get("charges") != "AM1-BCC":
+        raise LigandParameterError("Expected GAFF2/AM1-BCC parameters")
+    for key, name in FILES.items():
+        file = path.parent / name
+        if manifest.get(key, {}).get("file") != name or not file.resolve().is_relative_to(path.parent.resolve()):
+            raise LigandParameterError(f"Unexpected ligand parameter file for {key}")
         if not file.is_file() or sha256_file(file) != manifest[key]["sha256"]:
             raise LigandParameterError(f"{file} is missing or does not match its digest in {path}")
     return manifest
@@ -160,7 +166,10 @@ def apply_ligand_parameters(
         LigandParameterError: If the parameters belong to another ligand graph or
             residue name, or the rewritten MOL2 fails validation.
     """
-    from cadd_md.ligand_chemistry import inspect_parameterized_mol2
+    import numpy as np
+    from cadd_md.ligand_chemistry import (
+        _coordinate_mapping, load_authoritative_ligand, validate_parameterized_mol2,
+    )
 
     manifest_path = Path(manifest_path).resolve()
     manifest = read_manifest(manifest_path)
@@ -178,8 +187,23 @@ def apply_ligand_parameters(
     coordinates = molecule.GetConformer().GetPositions()
     mapping = {int(k): int(v) for k, v in manifest["mol2_atom_to_ligand_atom"].items()}
     source = manifest_path.parent / manifest["mol2"]["file"]
+    # The AC records describe the charge conformer, not the new pose.
+    # Revalidate that exact graph before replacing only the xyz tokens.
+    original = load_authoritative_ligand(manifest_path.parent / SOURCE_NAME)
+    if ligand_graph_sha256(original) != digest:
+        raise LigandParameterError("Charge conformer and ordered ligand graph differ")
+    evidence = validate_parameterized_mol2(source, original, ac_path=manifest_path.parent / AC_NAME)
+    if (
+        evidence["mol2_atom_mapping"] != mapping
+        or evidence["residue_name"] != residue_name
+        or evidence["atom_count"] != manifest.get("atom_count")
+        or evidence["formal_charge"] != manifest.get("net_charge")
+        or abs(evidence["partial_charge_sum"] - evidence["formal_charge"]) > 1e-8
+    ):
+        raise LigandParameterError("Parameter evidence disagrees with mapping, residue, atom count or charge")
     lines = source.read_text(encoding="utf-8").splitlines(keepends=True)
     section, rewritten, replaced = "", [], 0
+    observed, expected = [], []
     for line in lines:
         if line.startswith("@<TRIPOS>"):
             section = line[9:].strip()
@@ -190,20 +214,21 @@ def apply_ligand_parameters(
             # Replace only the coordinate fields; names, types and charges stay byte-identical.
             start, end = tokens[2].start(), tokens[4].end()
             line = f"{line[:start]}{x:10.4f} {y:10.4f} {z:10.4f}{line[end:]}"
+            observed.append([float(value) for value in line.split()[2:5]])
+            expected.append(mapping[atom_id])
             replaced += 1
         rewritten.append(line)
     if replaced != len(mapping):
         raise LigandParameterError(f"{source} has {replaced} atom records, the manifest maps {len(mapping)}")
+    if _coordinate_mapping(coordinates, np.asarray(observed), np.ones((replaced, replaced), dtype=bool)) != expected:
+        raise LigandParameterError("Rewritten pose coordinates disagree with the parameter atom mapping")
     directory.mkdir(parents=True, exist_ok=True)
     mol2, frcmod = directory / "component.mol2", directory / "component.frcmod"
     if mol2.exists() or frcmod.exists():
         raise FileExistsError("Supplied parameters require unused output paths")
     mol2.write_text("".join(rewritten), encoding="utf-8")
     frcmod.write_bytes((manifest_path.parent / manifest["frcmod"]["file"]).read_bytes())
-    try:
-        evidence = inspect_parameterized_mol2(mol2, molecule)
-    except ValueError as error:
-        raise LigandParameterError(f"Supplied ligand parameters fail validation for this pose: {error}") from error
+    evidence["pose_mol2_sha256"] = sha256_file(mol2)
     evidence["supplied_parameters"] = {
         "manifest": str(manifest_path),
         "manifest_sha256": sha256_file(manifest_path),
