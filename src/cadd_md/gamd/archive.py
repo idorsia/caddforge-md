@@ -286,6 +286,8 @@ def ensure_retirement_intent(directory: Path, simulation: dict[str, Any]) -> Non
             for name in ("simulation.json", "committed.json")
         },
     }
+    if "bonded_topology" in simulation:
+        replacements[simulation["bonded_topology"]] = simulation["bonded_topology_sha256"]
     plan_retirement(
         directory, files=simulation["superseded_coordinates"], replacements=replacements
     )

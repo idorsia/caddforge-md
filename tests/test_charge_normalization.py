@@ -306,3 +306,24 @@ def test_raw_serialization_rounding_bound_is_reported_without_overclaiming(tmp_p
         evidence["charge_normalization"]["residual_classification"]
         == "bounded_generation_residual"
     )
+
+
+@pytest.mark.parametrize(
+    "smiles,residual,limits",
+    [
+        ("CC[NH3+]", "-0.002001", ["per_atom"]),
+        ("C" * 20, "0.005001", ["total"]),
+        ("CCCCO", "0.0066", ["total", "per_atom"]),
+    ],
+)
+def test_report_identifies_rejected_limits(tmp_path, smiles, residual, limits):
+    raw, molecule = raw_with_residual(tmp_path, residual, smiles)
+    output = tmp_path / "final.mol2"
+    with pytest.raises(ValueError, match="bounds"):
+        normalize_generated_mol2(raw, output, molecule, "LIG")
+    report = json.loads(output.with_suffix(".charge_validation.json").read_text())
+    assert report["status"] == "rejected"
+    assert report["residual_classification"] == "outside_normalization_bounds"
+    assert report["exceeded_limits"] == limits
+    assert report["correction"] == pytest.approx(-float(residual))
+    assert not output.exists()

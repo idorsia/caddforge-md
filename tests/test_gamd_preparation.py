@@ -43,6 +43,23 @@ def test_real_ff19sb_opc_preparation_and_prepared_roundtrip(tmp_path, monkeypatc
         < prepared.summary["validation"]["charge_rounding_bound_e"]
     )
     assert prepared.summary["protein_indices"]
+    from cadd_md.gamd.connectivity import analysis_topology
+    from cadd_md.trajectory_metadata import topology_record
+
+    companion = out / "topology.json"
+    companion.write_text(json.dumps(topology_record(prepared.topology)))
+    topology = analysis_topology(prepared.topology_path, companion)
+    ligand = set(prepared.summary["ligand_indices"])
+    assert len(ligand) == (9 if complex_input else 0)
+    expected = {
+        frozenset((a.index, b.index))
+        for a, b in prepared.topology.bonds() if a.index in ligand or b.index in ligand
+    }
+    assert len(expected) == (8 if complex_input else 0)
+    assert expected == {
+        frozenset((a.index, b.index))
+        for a, b in topology.bonds if a.index in ligand or b.index in ligand
+    }
     mapping = json.loads((out / "atom_mapping.json").read_text())
     supplied = [i for i in mapping["input_atom_indices"] if i is not None]
     assert len(supplied) == len(set(supplied))

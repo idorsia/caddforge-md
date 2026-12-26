@@ -12,6 +12,7 @@ import textwrap
 
 import numpy as np
 
+from .connectivity import alignment_atoms, analysis_topology, replica_topology
 from .config import AnalysisConfig, Profile
 from .calibration import publish_calibration_diagnostics
 from .preparation import atomic_json
@@ -21,13 +22,15 @@ R_KJ_MOL_K = 0.00831446261815324
 logger = logging.getLogger(__name__)
 
 
-def validate_cv_contract(topology_path: Path, config: AnalysisConfig) -> None:
+def validate_cv_contract(topology_path: Path, config: AnalysisConfig, *,
+    topology: Any = None, ligand_indices: list[int] | None = None) -> None:
     """Reject invalid selections/references before expensive simulation stages."""
     if not config.cvs:
         return
     import mdtraj as md
 
-    topology = md.load_topology(str(topology_path))
+    if topology is None:
+        topology = analysis_topology(topology_path)
     molecules = [set(a.index for a in m) for m in topology.find_molecules()]
     for cv in config.cvs:
         groups = [topology.select(s) for s in cv.selections]
@@ -40,7 +43,7 @@ def validate_cv_contract(topology_path: Path, config: AnalysisConfig) -> None:
         if cv.kind == "dihedral" and any(len(g) != 1 for g in groups):
             raise ValueError("Each dihedral selection must select exactly one atom")
         if cv.kind == "rmsd":
-            fit = topology.select(cv.align_selection)
+            fit = alignment_atoms(topology, cv.align_selection, ligand_indices or [])
             if len(fit) < 3:
                 raise ValueError("RMSD alignment requires at least three atoms")
             reference = md.load(str(cv.reference_path or topology_path))
@@ -270,8 +273,6 @@ def profile_estimate(
 
 def load_replica(path: Path, config: AnalysisConfig) -> dict[str, Any]:
     """Load lossless sampled positions and prove every frame/bias join."""
-    import mdtraj as md
-
     directory = path.parent
     simulation = json.loads(path.read_text())
     if (
@@ -279,8 +280,11 @@ def load_replica(path: Path, config: AnalysisConfig) -> dict[str, Any]:
         != simulation["topology_sha256"]
     ):
         raise ValueError("Production topology checksum mismatch")
-    topology = md.load_topology(str(directory / simulation["topology"]))
-    validate_cv_contract(directory / simulation["topology"], config)
+    topology = replica_topology(directory, simulation)
+    validate_cv_contract(
+        directory / simulation["topology"], config, topology=topology,
+        ligand_indices=simulation.get("ligand_indices", []),
+    )
     rows, coordinates = [], {cv.name: [] for cv in config.cvs}
     definitions, reference_sha = {}, {}
     external = {}
@@ -414,7 +418,7 @@ def _chunk_coordinates(
                 Path(cv.reference_path or (directory / simulation["topology"])).read_bytes()
             ).hexdigest()
             aligned = trajectory.make_molecules_whole(inplace=False)
-            fit = topology.select(cv.align_selection)
+            fit = alignment_atoms(topology, cv.align_selection, simulation.get("ligand_indices", []))
             if len(fit) < 3:
                 raise ValueError("RMSD alignment requires at least three atoms")
             definitions[cv.name + ".alignment"] = [fit.tolist()]
