@@ -971,6 +971,16 @@ The workbench exposes **GaMD** (`md/gamd`) and the independent **GaMD analysis**
 controller and worker installations. Existing CLI/Python
 `md/gamd` configurations, including `mode: analyze`, remain supported.
 
+New GaMD simulations retain Amber bonds in `bonded_topology.json` beside each
+`simulation.json`. Keep both with the topology PDB, bias and coordinate files
+for independent analysis. The PDB supplies labels and reference positions.
+Pilot validation and reanalysis check atom correspondence before using the
+prepared bonds for periodic imaging and centroid validation. The default
+protein backbone fit excludes the mapped ligand, even for protein-like residue
+names. Explicit alternative fit selections remain available. Legacy simulations
+with decimal PDB serials still use PDB connectivity. Extended serials without a
+verified companion require a new simulation record with prepared connectivity.
+
 Choose Protein or Protein–ligand complex in Inputs. Complexes require an
 authoritative ligand SDF; supply charge/mapping details explicitly. Prepared Amber
 inputs require topology, coordinates and mapping together, with the original

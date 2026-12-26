@@ -339,6 +339,10 @@ def prepare_system(config: GaMDConfig, directory: Path, master_seed: int) -> Pre
         )
         from cadd_md.protein_states import PROTEIN_NAMES
 
+        summary["ligand_indices"] = [
+            a.index for a in prmtop.topology.atoms()
+            if a.residue.index < len(order) and order[a.residue.index] == inputs.ligand_residue_index
+        ]
         summary["protein_indices"] = [
             a.index for a in prmtop.topology.atoms() if a.residue.name in PROTEIN_NAMES
         ]

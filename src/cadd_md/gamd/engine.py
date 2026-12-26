@@ -619,6 +619,11 @@ def run_replica(
             end - phase_start, force=True,
             step=end, total_steps=boundaries[-1], replica_index=replica_index,
         )
+    from cadd_md.trajectory_metadata import topology_record
+    from caddforge.core.filesystem import file_sha256
+    from .connectivity import COMPANION
+
+    atomic_json(out / COMPANION, topology_record(prepared.topology))
     topology = out / "topology.pdb"
     logger.info("%s/export: assembling complete production trajectory from committed frames", label)
     with topology.open("w") as handle:
@@ -657,6 +662,9 @@ def run_replica(
         trajectory_format=config.trajectory_format,
         bias="bias.csv",
         topology="topology.pdb",
+        bonded_topology=COMPANION,
+        bonded_topology_sha256=file_sha256(out / COMPANION),
+        ligand_indices=prepared.summary.get("ligand_indices", []),
         report_interval_ps=config.report_interval_ps,
         production_start_step=start_production,
         timestep_fs=config.timestep_fs,
