@@ -25,6 +25,9 @@ authors = [
 ]
 license = { text = "MIT" }
 
+[project.scripts]
+caddforge-md-check = "cadd_md.engine_probe:main"
+
 [project.entry-points."caddforge.tools"]
 md-openbpmd = "cadd_md.tool:OpenBPMDTool"
 md-trajectory-analysis = "cadd_md.tool:TrajectoryAnalysisTool"
@@ -43,9 +46,10 @@ md-gamd-analysis = "cadd_md.tool:GaMDAnalysisTool"
 md-gui = "cadd_md.gui_extension:MDGuiExtension"
 
 [project.optional-dependencies]
+fix-structure = ["openmm>=8.2,<9"]
 gamd = ["openmm>=8.2,<9", "numpy>=1.26", "scipy>=1.11"]
 minimize = [
-  "openmm>=8.2",
+  "openmm>=8.2,<9",
   "numpy>=1.26",
   "scipy>=1.11",
 ]

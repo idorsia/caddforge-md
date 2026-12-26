@@ -2288,3 +2288,43 @@ population rank, population, source frame, step, time in ns and its PDB
 member and SHA-256 in the `representative_files` ZIP. The standalone complex
 in the response corresponds to rank one. Optional ligand SDF coordinates
 come from the separately declared `ligand_source_atoms` and `ligand_source_frame`.
+
+### MD readiness profiles (unreleased)
+
+The Host v1 `readiness` operation accepts `tool` and `target`. Check `planning`
+and `local` separately. Only a probe performed on the allocated worker can
+qualify `allocated`. The process bridge returns unknown for that target.
+A profile describes dependencies. Check the descriptor's operation blockers
+before offering a portable run. GaMD, GaMD Analysis, OpenBPMD, Plain MD and
+Trajectory Analysis currently expose only readiness through this API.
+
+| Tool | Worker environment and force fields |
+| --- | --- |
+| Fix Structure | Install the `fix-structure` extra for OpenMM 8.2–8.x. The host also needs OpenMM to verify selected XML files. Use installed names such as `amber14-all.xml`. |
+| Minimize | Install `minimize`. Automatic preparation uses AmberTools with ff14SB, TIP3P and GAFF2. |
+| GaMD | Install `gamd`. Automatic preparation uses AmberTools with ff19SB, OPC and GAFF2. Existing prepared-system and resume validation still applies. |
+| GaMD Analysis, Trajectory Analysis | MDTraj, plotting and numerical dependencies. Analysis uses saved data. |
+| Center and Align | MDAnalysis on both targets. |
+| Extract Frames, Cluster Representatives | MDAnalysis for pairing, MDTraj and RDKit for export. |
+| Plain MD | OpenMM, OpenMMForceFields, OpenFF Toolkit and units. Default ff14SB, TIP3P, ion and phospho XMLs, SMIRNOFF for additional molecules. |
+| GRAND | OpenMM, OpenMMTools, GRAND, OpenMMForceFields, OpenFF Toolkit and units, AmberTools GAFF 2.2.20, ff14SB and TIP3P. |
+| OpenBPMD | AmberTools with ff14SB, TIP3P and GAFF2, OpenMM CUDA, pandas, MDAnalysis and MDTraj. |
+| Inducia | GRAND and OpenBPMD plus the docking and descriptor plugins, GNINA, and Java 21 with PyOCL for template alignment. The complete profile includes template dependencies even in auto mode. |
+
+Install the matching plugin wheel with the desired extras in the target
+environment. The base package also installs Core, Descriptors and Docking.
+AmberTools and the OpenFF scientific stack need separate provision, typically
+through conda-forge. Activate that environment before starting the host.
+The installed `caddforge-md-check` helper checks the parmchk2 usage signature,
+sqm availability and readable leaprc files under AMBERHOME or the executable
+prefix. Other command checks use help or version output. This cannot verify
+a working CUDA context, GAFF parameter coverage or arbitrary XML combinations.
+For automatic preparation, review requires the AmberTools checks. With a
+validated prepared topology, coordinates and mapping, their absence alone
+does not prevent review. Use Core with `required_without_input` support for
+this distinction. Older compatible Hosts conservatively require both routes'
+dependencies.
+
+Explicit ligand maps require a complex and template checksum and nonempty,
+one-to-one pairs of PDB serials and zero-based template indices. The worker
+also checks actual heavy-atom coverage, elemental identity and connectivity.
