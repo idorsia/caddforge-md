@@ -430,3 +430,6 @@ if find_spec("caddforge.host") is not None and hasattr(import_module("caddforge.
     from .portable import configure
 
     configure(FixStructureTool, CenterAndAlignTool)
+    from .method_profiles import configure_methods
+
+    configure_methods(MinimizeTool, ExtractFramesTool, ClusterRepresentativeTool, GrandTool, InduciaTool)

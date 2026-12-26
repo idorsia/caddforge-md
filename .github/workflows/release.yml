@@ -71,6 +71,7 @@ jobs:
           if ! python -c "from caddforge.host.catalog import host_outputs"; then
             python -m pip --isolated install --force-reinstall --no-deps "git+https://github.com/idorsia/caddforge-core.git@64473fc9a52d20f2b4e3868b4759790c08e53416"
           fi
+          python -m pip --isolated install "git+https://github.com/idorsia/caddforge-gui.git@70e3155349fd0df8608a416317315292d075b493"
       - name: Test installed wheel outside the checkout
         env:
           MPLBACKEND: Agg
