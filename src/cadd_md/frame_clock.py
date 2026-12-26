@@ -85,3 +85,50 @@ def converted_clock(reader: Any) -> dict[str, float | int]:
             raise ValueError("Irregular clock cannot be represented in DCD")
         previous = ts.time
     return dict(dt=dt, istart=ratio.numerator, nsavc=ratio.denominator)
+
+
+def selected_steps(path: Path, selected: Any) -> list[int]:
+    """Require an unambiguous clock for portable results carrying physical times."""
+    import MDAnalysis as mda
+    import numpy as np
+
+    if not selected.known_clock:
+        raise ValueError(
+            "Unknown trajectory clock. Portable selection needs increasing source time."
+        )
+    if not np.isfinite(selected.trajectory.xyz).all():
+        raise ValueError("Nonfinite coordinates in selected frames")
+    with mda.coordinates.core.reader(str(path)) as reader:
+        if path.suffix.lower() == ".dcd":
+            clock = dcd_clock(reader)
+            return [
+                int(clock["istart"] + i * clock["nsavc"])
+                for i in selected.original_indices
+            ]
+        return [int(reader[i].data["step"]) for i in selected.original_indices]
+
+
+def write_selected_xtc(path: Path, trajectory: Any, steps: list[int]) -> None:
+    """Preserve the source simulation steps instead of writing frame ordinals."""
+    import numpy as np
+    from mdtraj.formats import XTCTrajectoryFile
+
+    encoded = np.asarray(trajectory.time, dtype=np.float32)
+    if not np.isfinite(encoded).all() or np.any(np.diff(encoded) == 0):
+        raise ValueError("XTC precision cannot preserve the selected clock")
+    with XTCTrajectoryFile(str(path), "w") as writer:
+        writer.write(
+            trajectory.xyz,
+            time=encoded,
+            step=np.asarray(steps, dtype=np.int32),
+            box=trajectory.unitcell_vectors,
+        )
+    with XTCTrajectoryFile(str(path), "r") as reader:
+        for i, step in enumerate(steps):
+            xyz, times, read_steps, _ = reader.read(n_frames=1)
+            if (
+                read_steps[0] != step
+                or times[0] != np.float32(trajectory.time[i])
+                or not np.allclose(xyz[0], trajectory.xyz[i], rtol=0, atol=0.00051)
+            ):
+                raise ValueError("XTC round trip changed selected coordinates or clock")

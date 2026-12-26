@@ -23,6 +23,7 @@ from uuid import uuid4
 
 from pydantic import Field, model_validator
 
+from caddforge.core.reporting import reported_workflow, report_stage
 from caddforge.config import BaseConfig
 from caddforge.core.compression import logical_suffix
 from caddforge.core.job import Job, JobStatus
@@ -417,6 +418,7 @@ class GrandWorkflow(TrajectoryWorkflowMixin, Workflow):
         record_job(job, registry_path=self.config.registry_path)
         return job
 
+    @reported_workflow(__name__)
     def run(self, job: Job, context: RuntimeContext | None = None) -> Result:
         """Execute the two-stage GCMC + selection workflow under a single Job.
 
@@ -504,6 +506,7 @@ class GrandWorkflow(TrajectoryWorkflowMixin, Workflow):
             ):
                 # --- Stage 1: GCMC water sampling (Requirement 5.1, 11.3, 11.4) ---
                 logger.info("Starting GCMC water-sampling stage for job %s.", job.id)
+                report_stage("sample_water", summary="Sample water")
                 if "progress_path" in inspect.signature(run_gcmc_stage).parameters:
                     gcmc_result = run_gcmc_stage(
                         self.config,
@@ -542,6 +545,7 @@ class GrandWorkflow(TrajectoryWorkflowMixin, Workflow):
                     scratch_stdout_path,
                     "\nStarting representative-selection stage...",
                 )
+                report_stage("select_representative", summary="Select representative")
                 selection_result: SelectionStageResult = run_selection_stage(
                     self.config,
                     topology_path=gcmc_result.topology_path,

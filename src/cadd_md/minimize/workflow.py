@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from caddforge.core.reporting import reported_workflow, report_stage
 from caddforge.core.execution import default_run_directory, persist_config
 from caddforge.core.job import Job, JobStatus
 from caddforge.core.job_registry import record_job, update_status
@@ -58,6 +59,7 @@ class MinimizeWorkflow(TrajectoryWorkflowMixin, Workflow):
         record_job(job, registry_path=self.config.registry_path)
         return job
 
+    @reported_workflow(__name__)
     def run(self, job: Job, context: RuntimeContext | None = None) -> Result:
         """Execute scientific stages and publish canonical results, including failures."""
         from .preparation import prepare_complex
@@ -108,6 +110,7 @@ class MinimizeWorkflow(TrajectoryWorkflowMixin, Workflow):
                 interval_seconds=10,
                 atomic=True,
             ):
+                report_stage("prepare_system", summary="Prepare system")
                 prepared = prepare_complex(self.config, work_output / "preparation")
                 regions = select_regions(prepared, self.config)
                 write_record(work_output / "regions.json", regions.record(prepared))
@@ -115,6 +118,7 @@ class MinimizeWorkflow(TrajectoryWorkflowMixin, Workflow):
                     stdout,
                     f"Minimizing {len(regions.mobile_indices)} mobile atoms in mode {self.config.mode}",
                 )
+                report_stage("minimize_energy", summary="Minimize energy")
                 outcome = minimize_complex(
                     prepared, regions, self.config, work_output / "minimization"
                 )

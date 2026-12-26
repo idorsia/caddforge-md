@@ -2251,3 +2251,40 @@ For standalone XTC to DCD conversion, provide at least two frames with regular
 increasing timestamps. The DCD indexing clock encodes physical frame times and
 may differ from the original integration step counter. Keep the original XTC
 for simulation step provenance. DCD to XTC retains the header-derived steps.
+
+### Local method setup (unreleased)
+
+The Workbench uses the registered models for Center and Align, Extract Frames,
+Cluster Representatives, Minimize, GRAND and Inducia. Choose the matching
+Inputs group before changing Method settings. Review validates the resulting
+model. A successful review does not qualify the local engines.
+
+- Minimize takes a protein or complex plus ligand. The prepared Amber route
+  requires the complex, topology, coordinates and verified mapping together.
+  Automatic preparation requires AmberTools including pdb4amber, antechamber,
+  parmchk2 and tleap. Use the native interface for additional cofactors.
+- GRAND uses the complex, ligand template and residue name. For both GRAND
+  and Minimize supply protein states and links together if using repair reports.
+- Inducia takes one receptor and one query. Template mode adds a template
+  ligand. Auto mode takes an autobox ligand or three center coordinates and
+  three box dimensions in receptor Å. Clear incompatible inputs when changing
+  modes. Workbench and Host use installed GNINA and OpenBPMD settings. Use
+  CLI or Python for custom engines, arguments and external model files.
+- Centering uses MDAnalysis masks. Extraction and clustering use MDTraj masks.
+  Select a slice with an exclusive stop or a final time interval in ns.
+  Extraction also accepts a single zero-based frame. For ligand export supply
+  one matching residue in template atom order including hydrogens. Elements
+  and available connectivity are checked. Missing bonds or symmetric atoms
+  may leave order unverifiable.
+
+Host selection requires finite increasing source timestamps. The portable
+`selection` JSON uses zero-based atom and frame indices. For extraction,
+`source_atoms` and `source_frames` follow output order, `steps` and `time_ps`
+follow the selected frames. Pair the first-frame PDB (Å) with the optional
+multi-frame XTC (nm). Per-frame PDB directories remain local to standalone
+runs. For clustering, `cluster_atoms` drive the calculation and `source_atoms`
+describe the exported structures. Each representative records one-based
+population rank, population, source frame, step, time in ns and its PDB
+member and SHA-256 in the `representative_files` ZIP. The standalone complex
+in the response corresponds to rank one. Optional ligand SDF coordinates
+come from the separately declared `ligand_source_atoms` and `ligand_source_frame`.

@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from pydantic import Field, model_validator
 
+from caddforge.core.reporting import reported_workflow, report_stage
 from caddforge.config import BaseConfig
 from caddforge.core.job import Job, JobStatus
 from caddforge.core.job_registry import record_job, update_status
@@ -148,6 +149,7 @@ class CenterAndAlignWorkflow(Workflow):
         record_job(job, registry_path=self.config.registry_path)
         return job
 
+    @reported_workflow(__name__)
     def run(self, job: Job, context: RuntimeContext | None = None) -> Result:
         run_dir = (job.run_directory or self._default_run_directory(job.id)).resolve()
         context = context or context_from_job(job)
@@ -171,7 +173,8 @@ class CenterAndAlignWorkflow(Workflow):
 
             output_trajectory = output_work_dir / self._output_trajectory_filename()
             output_structure = output_work_dir / self._output_structure_filename()
-            self._publish_mapping = "host_review" in job.metadata
+            self._publish_mapping = ("host_review" in job.metadata or "gui_contract_version" in job.metadata) and self.config.trajectory_path.suffix.lower() in {".xtc", ".dcd"} and output_trajectory.suffix.lower() == self.config.trajectory_path.suffix.lower()
+            report_stage("transform_trajectory", summary="Transform trajectory")
             process_payload = self._process_trajectory(output_trajectory, output_structure)
 
             if output_work_dir != output_dir:
@@ -441,6 +444,8 @@ class CenterAndAlignWorkflow(Workflow):
     def _copy_partial_output(self, source_dir: Path, target_dir: Path) -> bool:
         if not source_dir.exists() or not any(source_dir.rglob("*")):
             return False
+        if source_dir.resolve() == target_dir.resolve():
+            return True
         if target_dir.exists():
             shutil.rmtree(target_dir, ignore_errors=True)
         try:
