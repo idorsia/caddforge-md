@@ -57,7 +57,8 @@ def mapping(
         atol=0.006 if fmt == ".xtc" else 0.001,
     ):
         raise ValueError("Frame zero disagrees with transformed PDB")
-    known = fmt in {".dcd", ".xtc"} and config.trajectory_path.suffix.lower() == fmt
+    source_format = config.trajectory_path.suffix.lower()
+    known = fmt in {".dcd", ".xtc"} and source_format in {".dcd", ".xtc"}
     if fmt == ".xtc":
         last = -math.inf
         for ts in output.trajectory:
@@ -69,8 +70,8 @@ def mapping(
         writer = csv.writer(stream)
         writer.writerow(("source_frame", "output_frame", "time_ps", "step"))
         for i, (before, after) in enumerate(zip(source, output.trajectory)):
-            step = before.data.get("step") if fmt == ".xtc" else None
-            if clock:
+            step = before.data.get("step")
+            if source_format == ".dcd":
                 step = clock["istart"] + i * clock["nsavc"]
             if not np.all(np.isfinite(after.positions)):
                 raise ValueError("Nonfinite transformed coordinates")
@@ -87,7 +88,9 @@ def mapping(
         atoms=records,
         source_segment=0,
         source_order="user-supplied topology order; trajectory stores no atom identities",
-        time_source=("CHARMM DCD header" if clock else "XTC frame")
+        step_source="source simulation step",
+        clock_role="output indexing" if source_format == ".xtc" and fmt == ".dcd" else "source",
+        time_source=("CHARMM DCD header" if source_format == ".dcd" else "XTC frame")
         if known
         else "unknown",
         clock=clock,
