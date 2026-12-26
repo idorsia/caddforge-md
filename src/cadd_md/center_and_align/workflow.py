@@ -173,7 +173,7 @@ class CenterAndAlignWorkflow(Workflow):
 
             output_trajectory = output_work_dir / self._output_trajectory_filename()
             output_structure = output_work_dir / self._output_structure_filename()
-            self._publish_mapping = ("host_review" in job.metadata or "gui_contract_version" in job.metadata) and self.config.trajectory_path.suffix.lower() in {".xtc", ".dcd"} and output_trajectory.suffix.lower() == self.config.trajectory_path.suffix.lower()
+            self._publish_mapping = ("host_review" in job.metadata or "gui_contract_version" in job.metadata) and self.config.trajectory_path.suffix.lower() in {".xtc", ".dcd"} and output_trajectory.suffix.lower() in {".xtc", ".dcd"}
             report_stage("transform_trajectory", summary="Transform trajectory")
             process_payload = self._process_trajectory(output_trajectory, output_structure)
 
@@ -259,6 +259,10 @@ class CenterAndAlignWorkflow(Workflow):
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError("center-and-align requires MDAnalysis in the runtime environment.") from exc
 
+        if self.config.trajectory_path.suffix.lower() == ".dcd":
+            from cadd_md.frame_clock import validate_dcd_conversion
+
+            validate_dcd_conversion(self.config.trajectory_path, to_xtc=output_trajectory.suffix.lower() == ".xtc")
         ref_align = self._build_reference_alignment(mda, trans) if self.config.align_selection else None
 
         universe = mda.Universe(str(self.config.topology_path), str(self.config.trajectory_path))
@@ -279,6 +283,8 @@ class CenterAndAlignWorkflow(Workflow):
 
         source_format = self.config.trajectory_path.suffix.lower()
         destination_format = output_trajectory.suffix.lower()
+        if destination_format == ".dcd" and source_format not in {".xtc", ".dcd"}:
+            raise ValueError("DCD output requires a verified DCD or XTC clock")
         clock = {}
         if source_format == ".dcd":
             clock = dcd_clock(universe.trajectory)

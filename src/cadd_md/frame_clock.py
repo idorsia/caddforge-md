@@ -10,17 +10,8 @@ from typing import Any
 def dcd_clock(reader: Any) -> dict[str, float | int]:
     """Return the CHARMM DCD writer arguments in MDAnalysis units."""
     dcd = reader._file
+    _verify_size(dcd, Path(reader.filename))
     header = dcd.header
-    path = Path(reader.filename)
-    with path.open("rb") as source:
-        marker = source.read(4)
-        order = "little" if int.from_bytes(marker, "little") == 84 else "big"
-        if int.from_bytes(marker, order) != 84 or source.read(4) != b"CORD":
-            raise ValueError("Unsupported DCD header")
-        declared = int.from_bytes(source.read(4), order)
-    size = dcd._header_size + dcd._firstframesize + (len(reader) - 1) * dcd._framesize
-    if declared != len(reader) or size != path.stat().st_size:
-        raise ValueError("DCD frame count or file size disagrees with header")
     options = dict(
         dt=float(reader.dt), istart=int(header["istart"]), nsavc=int(header["nsavc"])
     )
@@ -29,20 +20,111 @@ def dcd_clock(reader: Any) -> dict[str, float | int]:
     return options
 
 
+def _verify_size(dcd: Any, path: Path) -> None:
+    """Keep integrity checks independent of physical clock availability."""
+    with path.open("rb") as source:
+        marker = source.read(4)
+        order = "little" if int.from_bytes(marker, "little") == 84 else "big"
+        if int.from_bytes(marker, order) != 84 or source.read(4) != b"CORD":
+            raise ValueError("Unsupported DCD header")
+        declared = int.from_bytes(source.read(4), order)
+    size = dcd._header_size + dcd._firstframesize + (dcd.n_frames - 1) * dcd._framesize
+    if declared != dcd.n_frames or size != path.stat().st_size:
+        raise ValueError("DCD frame count or file size disagrees with header")
+
+
+def validate_dcd_conversion(path: Path, *, to_xtc: bool) -> None:
+    """Reject missing time or a lossy clock before transforming coordinates."""
+    from MDAnalysis.lib.formats.libdcd import DCDFile
+    from MDAnalysis.units import convert
+    import numpy as np
+
+    with DCDFile(str(path)) as source:
+        _verify_size(source, path)
+        header = source.header
+        delta = convert(header["delta"], "AKMA", "ps")
+        if header["nsavc"] <= 0 or not math.isfinite(delta) or delta <= 0:
+            raise ValueError("Unknown DCD frame spacing")
+        if to_xtc:
+            previous = -math.inf
+            for i in range(source.n_frames):
+                step = header["istart"] + i * header["nsavc"]
+                time = np.float32(step * delta)
+                if (
+                    not np.isfinite(time)
+                    or time <= previous
+                    or not -(2**31) <= step < 2**31
+                ):
+                    raise ValueError("XTC precision cannot preserve the DCD clock")
+                previous = time
+
+
 def restore_time(trajectory: Any, path: Path) -> None:
-    """Use the same DCD time model as the centering workflow."""
+    """Recover CHARMM DCD time or mark an absent clock explicitly."""
     if path.suffix.lower() != ".dcd":
         return
     import numpy as np
-    from MDAnalysis.coordinates.DCD import DCDReader
+    from MDAnalysis.lib.formats.libdcd import DCDFile
+    from MDAnalysis.units import convert
 
-    with DCDReader(str(path)) as reader:
-        if len(reader) != trajectory.n_frames or reader.n_atoms != trajectory.n_atoms:
+    with DCDFile(str(path)) as source:
+        _verify_size(source, path)
+        header = source.header
+        if (
+            source.n_frames != trajectory.n_frames
+            or header["natoms"] != trajectory.n_atoms
+        ):
             raise ValueError("DCD dimensions disagree between readers")
-        clock = dcd_clock(reader)
+        delta = convert(header["delta"], "AKMA", "ps")
+        if header["nsavc"] <= 0 or not math.isfinite(delta) or delta <= 0:
+            trajectory.time = np.full(source.n_frames, np.nan)
+            return
         trajectory.time = (
-            np.arange(len(reader)) + clock["istart"] / clock["nsavc"]
-        ) * clock["dt"]
+            np.arange(source.n_frames, dtype=float) * header["nsavc"] + header["istart"]
+        ) * delta
+
+
+def save_selection(path: Path, trajectory: Any, source: Path, selection: Any) -> None:
+    """Keep strided DCD clocks and cells when writing standalone selections."""
+    if path.suffix.lower() == ".xtc" and source.suffix.lower() == ".dcd":
+        steps = selected_steps(source, selection)
+        write_selected_xtc(path, trajectory, steps)
+        return
+    if path.suffix.lower() != ".dcd":
+        trajectory.save(str(path))
+        return
+    import MDAnalysis as mda
+
+    if (
+        not selection.known_clock
+        or selection.original_indices[1] < selection.original_indices[0]
+    ):
+        # Preserve missing time instead of substituting the writer's default 1 ps.
+        clock = dict(dt=0.0, istart=0, nsavc=1)
+    elif source.suffix.lower() == ".dcd":
+        with mda.coordinates.DCD.DCDReader(str(source)) as reader:
+            clock = dcd_clock(reader)
+        first, second = selection.original_indices[:2]
+        stride = second - first
+        clock["istart"] += first * clock["nsavc"]
+        clock["nsavc"] *= stride
+        clock["dt"] *= stride
+    else:
+        from types import SimpleNamespace
+
+        clock = converted_clock(
+            [SimpleNamespace(time=float(t)) for t in trajectory.time]
+        )
+    output = mda.Universe.empty(trajectory.n_atoms, trajectory=True)
+    with mda.Writer(str(path), trajectory.n_atoms, **clock) as writer:
+        for i, xyz in enumerate(trajectory.xyz):
+            output.atoms.positions = xyz * 10
+            if trajectory.unitcell_lengths is not None:
+                output.dimensions = [
+                    *(trajectory.unitcell_lengths[i] * 10),
+                    *trajectory.unitcell_angles[i],
+                ]
+            writer.write(output.atoms)
 
 
 def verify_xtc(path: Path, frames: int) -> None:
@@ -64,26 +146,93 @@ def converted_clock(reader: Any) -> dict[str, float | int]:
 
     if len(reader) < 2:
         raise ValueError("DCD conversion needs a measurable time interval")
-    first, last = reader[0].time, reader[-1].time
+    first, last = float(reader[0].time), float(reader[-1].time)
     dt = (last - first) / (len(reader) - 1)
     if not math.isfinite(first) or not math.isfinite(dt) or dt <= 0:
         raise ValueError("DCD conversion requires increasing time")
-    ratio = Fraction(float(first / dt)).limit_denominator(1000000)
-    if abs(ratio.numerator) + ratio.denominator * (len(reader) - 1) >= 2**31:
-        raise ValueError("DCD clock exceeds integer range")
     import numpy as np
 
+    # Fit the first and last *unrounded* timestamp jointly. Each stored
+    # float32 observation clips the feasible polygon by two half-planes.
+    # Use offsets around the endpoint line for large absolute time origins.
+    def bounds(value: float) -> tuple[float, float]:
+        t = np.float32(value)
+        return (
+            (float(np.nextafter(t, np.float32(-np.inf))) - value) / 2,
+            (float(np.nextafter(t, np.float32(np.inf))) - value) / 2,
+        )
+
+    left, right = bounds(first)
+    bottom, top = bounds(last)
+    polygon = [(left, bottom), (right, bottom), (right, top), (left, top)]
     previous = -math.inf
     for index, ts in enumerate(reader):
-        # Only accept timestamps recoverable at the recorded XTC precision.
-        expected = (index + float(ratio)) * dt
-        if (
-            not previous < ts.time
-            or not math.isfinite(ts.time)
-            or np.float32(expected) != np.float32(ts.time)
-        ):
+        value = float(ts.time)
+        if not math.isfinite(value) or value <= previous:
             raise ValueError("Irregular clock cannot be represented in DCD")
-        previous = ts.time
+        previous = value
+        if index in (0, len(reader) - 1):
+            continue
+        weight = index / (len(reader) - 1)
+        offset = value - (first + index * dt)
+        for direction, limit in zip((-1, 1), bounds(value)):
+            clipped = []
+            x, y = polygon[-1]
+            prior = direction * ((1 - weight) * x + weight * y - offset - limit)
+            for u, v in polygon:
+                current = direction * ((1 - weight) * u + weight * v - offset - limit)
+                if (prior < 0) != (current < 0):
+                    fraction = prior / (prior - current)
+                    clipped.append((x + fraction * (u - x), y + fraction * (v - y)))
+                if current < 0:
+                    clipped.append((u, v))
+                x, y, prior = u, v, current
+            if not clipped:
+                raise ValueError("Irregular clock cannot be represented in DCD")
+            polygon = clipped
+    # DCD represents the epoch in integer integration steps. Choose a
+    # rational inside the polygon's range of epoch/spacing ratios, then
+    # intersect that line with the polygon to refit the spacing.
+    n = len(reader) - 1
+    # Prefer the observed spacing, especially when it approaches one ULP.
+    budget = int((2**31 - 1) / (abs(first / dt) + n))
+    if budget >= 1:
+        observed = Fraction(first / dt).limit_denominator(budget)
+        if all(
+            np.float32((i + float(observed)) * dt) == np.float32(ts.time)
+            for i, ts in enumerate(reader)
+        ):
+            return dict(dt=dt, istart=observed.numerator, nsavc=observed.denominator)
+    ratios = [
+        (first + x) / (dt + (y - x) / n)
+        for x, y in polygon
+        if dt + (y - x) / n > 0
+    ]
+    if not ratios:
+        raise ValueError("Unrepresentable DCD clock")
+    middle = (min(ratios) + max(ratios)) / 2
+    max_denominator = int((2**31 - 1) / (abs(middle) + n))
+    if max_denominator < 1:
+        raise ValueError("DCD clock exceeds integer range")
+    ratio = Fraction(middle).limit_denominator(max_denominator)
+    r = float(ratio)
+    spacing = []
+    x, y = polygon[-1]
+    prior = (first - r * dt) + x - r * (y - x) / n
+    for u, v in polygon:
+        current = (first - r * dt) + u - r * (v - u) / n
+        if current == 0:
+            spacing.append(dt + (v - u) / n)
+        if (prior < 0) != (current < 0):
+            fraction = prior / (prior - current)
+            spacing.append(dt + ((y - x) + fraction * ((v - u) - (y - x))) / n)
+        x, y, prior = u, v, current
+    if not spacing:
+        raise ValueError("Irregular or unrepresentable DCD clock")
+    dt = (min(spacing) + max(spacing)) / 2
+    for i, ts in enumerate(reader):
+        if np.float32((i + float(ratio)) * dt) != np.float32(ts.time):
+            raise ValueError("Irregular or unrepresentable DCD clock")
     return dict(dt=dt, istart=ratio.numerator, nsavc=ratio.denominator)
 
 

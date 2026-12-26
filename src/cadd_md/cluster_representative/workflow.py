@@ -252,7 +252,8 @@ class ClusterRepresentativeWorkflow(TrajectoryWorkflowMixin, Workflow):
                     "largest_cluster_size": int(process_payload["largest_cluster_size"]),
                     "largest_cluster_fraction": float(process_payload["largest_cluster_fraction"]),
                     "representative_original_frame_index": int(process_payload["representative_original_frame_index"]),
-                    "representative_time_ns": float(process_payload["representative_time_ns"]),
+                    **({"representative_time_ns": float(process_payload["representative_time_ns"])}
+                       if process_payload["representative_time_ns"] is not None else {}),
                 },
                 paths=paths,
                 extra={
@@ -348,7 +349,7 @@ class ClusterRepresentativeWorkflow(TrajectoryWorkflowMixin, Workflow):
                 "cluster_fraction": len(cluster.members) / int(trajectory.n_frames),
                 "representative_sliced_index": index,
                 "representative_original_frame_index": selected.original_indices[index],
-                "representative_time_ns": selected.original_times_ps[index] / 1000.0,
+                "representative_time_ns": selected.original_times_ps[index] / 1000.0 if selected.known_clock else None,
                 "complex_structure": complex_structure,
                 "protein_structure": "",
                 "ligand_sdf": "",
