@@ -117,8 +117,8 @@ class MDGuiExtension:
                 ),
                 GuiResultActionSpec(
                     "pose-stability",
-                    "Filter pose stability",
-                    "md/pose-stability",
+                    "Analyze pose stability",
+                    "md/pose-stability-analysis",
                     analysis_draft,
                 ),
             ),
@@ -126,6 +126,79 @@ class MDGuiExtension:
         GuiToolSpec(
             "md/pose-stability",
             "Pose stability",
+            "Simulate one docked complex with OpenMM. The PDB supplies the pose and the SDF specifies ligand chemistry.",
+            "Molecular dynamics",
+            "activity",
+            groups=(
+                GuiFieldGroup(
+                    "Docked complex",
+                    ("complex_pdb_path", "ligand_path", "lig_resname"),
+                    step="inputs",
+                ),
+                GuiFieldGroup(
+                    "Chemistry records",
+                    (
+                        "ligand_atom_map_path",
+                        "protein_states_path",
+                        "protein_links_path",
+                    ),
+                    step="inputs",
+                    advanced=True,
+                ),
+                GuiFieldGroup(
+                    "Production",
+                    (
+                        "simulation_time_ns",
+                        "repeats",
+                        "seed",
+                        "report_interval",
+                        "checkpoint_interval",
+                    ),
+                ),
+                GuiFieldGroup(
+                    "Preparation",
+                    (
+                        "ph",
+                        "padding",
+                        "equilibration",
+                        "initial_restraints",
+                        "restraint_k",
+                    ),
+                ),
+                GuiFieldGroup(
+                    "Scoring",
+                    ("analysis_times_ns", "window_fraction", "cutoff_angstrom"),
+                ),
+                GuiFieldGroup(
+                    "Additional measurements",
+                    (
+                        "site_radius_angstrom",
+                        "contact_angstrom",
+                        "protein_limit_angstrom",
+                        "protein_slope_limit",
+                        "symmetry_permutations",
+                    ),
+                    advanced=True,
+                ),
+            ),
+            results=(
+                GuiResultView("metrics"),
+                GuiResultView("timeseries"),
+                GuiResultView("trajectory"),
+            ),
+            analysis_adapter=analysis_view,
+            result_actions=(
+                GuiResultActionSpec(
+                    "analyze-trajectory",
+                    "Analyze trajectory",
+                    "md/trajectory-analysis",
+                    analysis_draft,
+                ),
+            ),
+        ),
+        GuiToolSpec(
+            "md/pose-stability-analysis",
+            "Pose stability analysis",
             "Filter docked poses by protein-aligned ligand RMSD. Short-run thresholds are exploratory.",
             "Molecular dynamics",
             "activity",

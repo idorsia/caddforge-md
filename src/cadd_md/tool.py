@@ -11,7 +11,9 @@ from .grand.workflow import GrandConfig, GrandWorkflow
 from .inducia.workflow import InduciaConfig, InduciaWorkflow
 from .openbpmd.workflow import OpenBPMDConfig, OpenBPMDWorkflow
 from .fix_structure.workflow import FixStructureConfig, FixStructureWorkflow
-from .pose_stability import PoseStabilityConfig, PoseStabilityWorkflow
+from .pose_stability import (
+    PoseAnalysisConfig, PoseAnalysisWorkflow, PoseStabilityConfig, PoseStabilityWorkflow,
+)
 from .plain_md.workflow import PlainMDConfig, PlainMDWorkflow
 from .trajectory_analysis import TrajectoryAnalysisConfig, TrajectoryAnalysisWorkflow
 from .minimize import MinimizeConfig, MinimizeWorkflow
@@ -424,14 +426,57 @@ class InduciaTool(ToolPlugin):
     )
 
 
-class PoseStabilityTool(TrajectoryAnalysisTool):
+class PoseAnalysisTool(TrajectoryAnalysisTool):
     """Filter docked poses using unbiased plain-MD trajectories."""
 
-    name = "pose-stability"
-    config_cls = PoseStabilityConfig
-    workflow_cls = PoseStabilityWorkflow
+    name = "pose-stability-analysis"
+    config_cls = PoseAnalysisConfig
+    workflow_cls = PoseAnalysisWorkflow
     output_ports = (
         *TrajectoryAnalysisTool.output_ports,
         OutputPort("pose_summary", ArtifactKind.FILE, "pose_summary"),
         OutputPort("pose_table", ArtifactKind.FILE, "pose_table"),
+    )
+
+
+class PoseStabilityTool(ToolPlugin):
+    """Run explicit-solvent OpenMM dynamics and score a docked complex."""
+
+    section = "md"
+    name = "pose-stability"
+    config_cls = PoseStabilityConfig
+    workflow_cls = PoseStabilityWorkflow
+    input_ports = (
+        InputPort("complex", ArtifactKind.COMPLEX_STRUCTURE, "complex_pdb_path"),
+        InputPort("ligand", ArtifactKind.MOLECULE_COLLECTION, "ligand_path"),
+        InputPort(
+            "ligand_atom_map", ArtifactKind.FILE, "ligand_atom_map_path", required=False
+        ),
+        InputPort(
+            "protein_states", ArtifactKind.FILE, "protein_states_path", required=False
+        ),
+        InputPort(
+            "protein_links", ArtifactKind.FILE, "protein_links_path", required=False
+        ),
+    )
+    output_ports = (
+        *PoseAnalysisTool.output_ports,
+        OutputPort("result_record", ArtifactKind.FILE, "result_record"),
+        OutputPort("simulation_manifest", ArtifactKind.FILE, "simulation_manifest"),
+        OutputPort("windows", ArtifactKind.FILE, "windows"),
+        OutputPort(
+            "retained_complex",
+            ArtifactKind.COMPLEX_STRUCTURE,
+            "retained_complex",
+            required=False,
+        ),
+        OutputPort(
+            "retained_ligand",
+            ArtifactKind.MOLECULE_COLLECTION,
+            "retained_ligand",
+            required=False,
+        ),
+        OutputPort("trajectory", ArtifactKind.FILE, "trajectory", required=False),
+        OutputPort("topology", ArtifactKind.FILE, "topology", required=False),
+        OutputPort("equilibration", ArtifactKind.FILE, "equilibration", required=False),
     )

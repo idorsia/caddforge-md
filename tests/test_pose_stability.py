@@ -7,7 +7,7 @@ import mdtraj as md
 import numpy as np
 import pytest
 
-from cadd_md.pose_stability import PoseStabilityConfig, PoseStabilityWorkflow
+from cadd_md.pose_stability import PoseAnalysisConfig, PoseAnalysisWorkflow
 from cadd_md.trajectory_analysis.config import TrajectorySource
 from cadd_md.trajectory_metadata import topology_record
 
@@ -61,14 +61,14 @@ def make_source(
 
 
 def analyze(tmp_path, sources, **kwargs):
-    cfg = PoseStabilityConfig(
+    cfg = PoseAnalysisConfig(
         sources=sources,
         run_directory=tmp_path / "run",
         registry_path=tmp_path / "registry.sqlite",
         chunk_frames=2,
         **kwargs,
     )
-    workflow = PoseStabilityWorkflow(cfg)
+    workflow = PoseAnalysisWorkflow(cfg)
     result = workflow.run(workflow.prepare_job())
     summary = json.loads(result.paths["pose_summary"].read_text())
     assert len(list(csv.DictReader(result.paths["pose_table"].open()))) == len(
@@ -119,7 +119,7 @@ def test_short_prefix_review(tmp_path):
 def test_biased_and_ambiguous_inputs(tmp_path):
     source = make_source(tmp_path, [0] * 3)
     with pytest.raises(ValueError, match="unbiased"):
-        PoseStabilityConfig(
+        PoseAnalysisConfig(
             sources=[source.model_copy(update={"sampling_semantics": "biased"})]
         )
     with pytest.raises(ValueError, match="complete"):
@@ -159,7 +159,10 @@ def test_gui_pose_action():
 
     tools = {s.tool_id: s for s in MDGuiExtension.tools}
     assert "md/pose-stability" in tools
-    assert len(tools["md/plain-md"].result_actions) >= 2
+    assert "md/pose-stability-analysis" in tools
+    assert "md/pose-stability-analysis" in {
+        a.target_tool_id for a in tools["md/plain-md"].result_actions
+    }
 
 
 def test_incomplete_dcd_time_mapping(tmp_path):

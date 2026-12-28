@@ -847,14 +847,21 @@ class PlainMDWorkflow(Workflow):
                 molecules.append(loaded)
         return pdb, molecules
 
-    def _build_force_field(self, openmm: dict[str, Any], molecules: list[Any]) -> Any:
+    def _build_force_field(
+        self,
+        openmm: dict[str, Any],
+        molecules: list[Any],
+        *,
+        ligand_forcefield: str | None = None,
+    ) -> Any:
         forcefields = effective_forcefields(self.config)
         forcefield = openmm["ForceField"](*forcefields)
         is_amoeba = any(
             "amoeba" in forcefield_name.lower() for forcefield_name in forcefields
         )
         if molecules and not is_amoeba:
-            smirnoff = openmm["SMIRNOFFTemplateGenerator"](molecules=molecules)
+            options = {"forcefield": ligand_forcefield} if ligand_forcefield else {}
+            smirnoff = openmm["SMIRNOFFTemplateGenerator"](molecules=molecules, **options)
             forcefield.registerTemplateGenerator(smirnoff.generator)
         return forcefield
 
@@ -1088,6 +1095,24 @@ class PlainMDWorkflow(Workflow):
             steps_to_run = max(total_steps - int(simulation.currentStep), 0)
             append_traj = self._prepare_resume_trajectory(outdir)
 
+        self._run_production(
+            openmm, simulation, outdir, steps_to_run, checkpoint, append_traj
+        )
+
+    def _run_production(
+        self,
+        openmm,
+        simulation,
+        outdir,
+        steps_to_run,
+        checkpoint,
+        append_traj,
+        *,
+        include_start=False,
+    ) -> None:
+        """Shared OpenMM production, checkpointing, timing and state reporters."""
+        total_steps = self._total_steps()
+        reporter = current_reporter()
         xtc_reporter = openmm["XTCReporter"](
             str(outdir / self.config.trajectory_filename),
             self.config.report_interval,
@@ -1197,6 +1222,10 @@ class PlainMDWorkflow(Workflow):
                 source=outdir / "state-data.csv",
             )
         try:
+            if include_start:
+                state = simulation.context.getState(getPositions=True, enforcePeriodicBox=True)
+                xtc_reporter.report(simulation, state)
+                trajectory_written(simulation, state)
             # Keep the original single step call and every reporter schedule unchanged.
             simulation.step(steps_to_run)
             simulation.saveState(str(outdir / "final.xml"))
