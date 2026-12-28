@@ -1352,7 +1352,7 @@ every 25 steps.
 | Minimized | 0 ps | Minimize under the initial restraints |
 | Heating | 15 ps | Raise temperature from 5 to 298 K under NVT |
 | Density | 65 ps | Hold initial restraints under NPT |
-| Backbone and ligand | 115 ps | Switch restraints to protein backbone and ligand |
+| Backbone and ligand | 115 ps | Restrain the protein backbone and ligand at their 65 ps positions |
 | Release | 165 ps | Reduce restraint strength to zero |
 | Production | New time origin | Save frame zero and run unrestrained NPT |
 
@@ -1360,9 +1360,17 @@ The paper says “nonsolute atoms” for the initial restraints. Its precise
 selection and harmonic convention need confirmation. The default
 `initial_restraints: nonsolute` selects water and monatomic sodium/chloride.
 `solute_heavy` selects the other heavy atoms. The implementation interprets
-25 kcal/mol as a spring constant of 25 kcal/mol/Å² with energy ½ k Δr²
-relative to prepared positions. Temperature and restraint ramps update every
-1 ps. Exact indices and simulation parameters are recorded in `protocol.json`.
+25 kcal/mol as a spring constant of 25 kcal/mol/Å² with energy ½ k Δr².
+Temperature and restraint ramps update every 1 ps.
+
+The paper leaves the reference positions at the restraint switch unspecified.
+Initial restraints use the prepared coordinates (`docked.npz`). At 65 ps the
+backbone and ligand restraints use the coordinates at the end of density
+equilibration (`density.npz`). This avoids a sudden pull toward the input pose
+if the ligand moved during the first 65 ps. The docked pose remains the reference
+for equilibration diagnostics. `protocol.json` records the reference files,
+atom indices and simulation parameters.
+
 For controlled comparisons, `equilibration: false` runs unrestrained minimization
 and then production from the minimized state. `padding` is configurable in nm.
 

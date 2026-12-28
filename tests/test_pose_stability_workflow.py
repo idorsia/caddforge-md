@@ -10,7 +10,7 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 from test_pose_stability import make_source
 
-from cadd_md.pose_stability import PoseStabilityConfig, PoseStabilityWorkflow
+from cadd_md.pose_stability import PoseStabilityConfig, PoseStabilityWorkflow, dynamics
 from cadd_md.pose_stability.dynamics import STAGES, equilibrate
 from cadd_md.pose_stability.preparation import assemble_complex, resolve_inputs
 from cadd_md.tool import PoseStabilityTool
@@ -95,7 +95,8 @@ def test_incompatible_sdf_fails_before_simulation(inputs, tmp_path):
     )
 
 
-def test_equilibration_schedule_and_production_reset():
+@pytest.mark.parametrize("enabled", [True, False])
+def test_equilibration_schedule_and_production_reset(monkeypatch, enabled):
     from openmm import unit
 
     scales = {"initial_scale": 1, "reduced_scale": 0}
@@ -129,7 +130,21 @@ def test_equilibration_schedule_and_production_reset():
     def snapshot(name):
         stages.append((name, sim.currentStep, *scales.values()))
 
-    equilibrate(sim, SimpleNamespace(setFrequency=calls.append), 11, snapshot)
+    reduced = object() if enabled else None
+
+    def anchor(context, force):
+        assert context is sim.context and force is reduced
+        assert scales["reduced_scale"] == 0
+        calls.append(("anchor", sim.currentStep))
+
+    monkeypatch.setattr(dynamics, "_anchor_reduced_restraints", anchor)
+    equilibrate(sim, SimpleNamespace(setFrequency=calls.append), 11, snapshot, reduced)
+    assert sim.currentStep == 0
+    if not enabled:
+        assert [stage[0] for stage in stages] == ["docked", "minimized"]
+        assert calls == ["minimize", (298, 11), 0]
+        assert not temps
+        return
     assert stages == [
         ("docked", 0, 1, 0),
         ("minimized", 0, 1, 0),
@@ -138,7 +153,7 @@ def test_equilibration_schedule_and_production_reset():
         ("backbone_ligand", 57500, 0, 1),
         ("release", 82500, 0, 0),
     ]
-    assert sim.currentStep == 0 and calls == ["minimize", (5, 11), 25, True, 0]
+    assert calls == ["minimize", (5, 11), 25, True, ("anchor", 32500), 0]
     assert len(temps) == 15 and temps[-1] == 298
 
 
@@ -234,6 +249,14 @@ def test_real_openmm_complex(inputs):
     ]
     assert stages[-1]["time_ps"] == pytest.approx(165)
     assert summary["segments"][0]["elapsed_ns"] == pytest.approx(0.0004)
+    directory = result.paths["equilibration"].parent
+    protocol = json.loads((directory / "protocol.json").read_text())
+    assert protocol["restraint_references"] == {
+        "initial": "docked.npz",
+        "reduced": "density.npz",
+    }
+    with np.load(directory / "density.npz") as data:
+        assert np.isfinite(data["positions_nm"]).all()
 
 
 @pytest.mark.parametrize("group", ["nonsolute", "solute_heavy"])
@@ -256,7 +279,7 @@ def test_restraint_membership_and_strength(inputs, tmp_path, group):
     system = System()
     for atom in model.topology.atoms():
         system.addParticle(atom.element.mass)
-    groups = add_restraints(system, model, cfg)
+    groups, reduced = add_restraints(system, model, cfg)
     initial = [a for a in model.topology.atoms() if a.index in groups["initial"]]
     if group == "nonsolute":
         assert [a.name for a in initial] == ["O", "H1", "H2"]
@@ -274,3 +297,45 @@ def test_restraint_membership_and_strength(inputs, tmp_path, group):
     assert system.getForce(0).getGlobalParameterDefaultValue(0) == 1
     assert system.getForce(1).getGlobalParameterDefaultValue(0) == 0
     assert "10460" in system.getForce(0).getEnergyFunction()
+    assert reduced.getNumParticles() == len(groups["reduced"])
+
+
+def test_reduced_restraints_start_without_pulling_back_a_displaced_ligand():
+    from openmm import Context, Platform, System, VerletIntegrator, app, unit
+
+    top = app.Topology()
+    chain = top.addChain()
+    top.addAtom("O", app.element.oxygen, top.addResidue("HOH", chain))
+    top.addAtom("CA", app.element.carbon, top.addResidue("ALA", chain))
+    top.addAtom("C1", app.element.carbon, top.addResidue("LIG", chain))
+    model = app.Modeller(top, np.zeros((3, 3)) * unit.nanometer)
+    cfg = SimpleNamespace(
+        lig_resname="LIG", initial_restraints="nonsolute", restraint_k=25
+    )
+    system = System()
+    for atom in top.atoms():
+        system.addParticle(atom.element.mass)
+    _, reduced = dynamics.add_restraints(system, model, cfg)
+    context = Context(
+        system, VerletIntegrator(0.002), Platform.getPlatformByName("Reference")
+    )
+    xyz = np.array([[0.0, 0, 0], [0.1, 0, 0], [0.0, 0.6, 0]])
+    context.setPositions(xyz * unit.nanometer)
+
+    def energy():
+        return (
+            context.getState(getEnergy=True)
+            .getPotentialEnergy()
+            .value_in_unit(unit.kilocalories_per_mole)
+        )
+
+    context.setParameter("initial_scale", 0)
+    context.setParameter("reduced_scale", 1)
+    assert energy() == pytest.approx(0.5 * 25 * (1**2 + 6**2))
+    context.setParameter("reduced_scale", 0)
+    dynamics._anchor_reduced_restraints(context, reduced)
+    context.setParameter("reduced_scale", 1)
+    assert energy() == pytest.approx(0, abs=1e-9)
+    xyz[2, 1] += 0.1
+    context.setPositions(xyz * unit.nanometer)
+    assert energy() == pytest.approx(0.5 * 25)

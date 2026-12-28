@@ -43,7 +43,9 @@ def add_restraints(system, model, cfg):
             groups["initial"].append(atom.index)
         if ligand or (not solvent and atom.name in {"N", "CA", "C", "O"}):
             groups["reduced"].append(atom.index)
-    for key, indices in groups.items():
+
+    def attach(key):
+        indices = groups[key]
         if not indices:
             raise ValueError(f"Empty {key} restraint selection")
         force = CustomExternalForce(
@@ -55,14 +57,32 @@ def add_restraints(system, model, cfg):
         for index in indices:
             force.addParticle(index, coords[index])
         system.addForce(force)
-    return groups
+        return force
+
+    attach("initial")
+    return groups, attach("reduced")
 
 
-def equilibrate(sim, barostat, seed, snapshot, stages=STAGES):
+def _anchor_reduced_restraints(context, force):
+    """Start backbone and ligand restraints at the end of density equilibration."""
+    from openmm import unit
+
+    # The solute may have moved freely for 65 ps. Pulling it back to the
+    # prepared coordinates can introduce a large impulse and erase pose drift.
+    state = context.getState(getPositions=True)
+    xyz = state.getPositions(asNumpy=True).value_in_unit(unit.nanometer)
+    for slot in range(force.getNumParticles()):
+        index, _ = force.getParticleParameters(slot)
+        force.setParticleParameters(slot, index, xyz[index])
+    force.updateParametersInContext(context)
+
+
+def equilibrate(sim, barostat, seed, snapshot, reduced_force):
     """NVT warmup, NPT density and restraint release. Never stop on a stage score."""
     from openmm import unit
 
     context = sim.context
+    stages = STAGES if reduced_force is not None else ()
     snapshot("docked")
     reporter = current_reporter()
     if reporter:
@@ -78,6 +98,7 @@ def equilibrate(sim, barostat, seed, snapshot, stages=STAGES):
             barostat.setFrequency(25)
             context.reinitialize(preserveState=True)
         if name == "backbone_ligand":
+            _anchor_reduced_restraints(context, reduced_force)
             context.setParameter("initial_scale", 0)
             context.setParameter("reduced_scale", 1)
         if name in {"heating", "release"}:
@@ -130,9 +151,10 @@ class StageMonitor:
         if stage == "docked":
             self.reference = frame[:]
             self.metrics.set_reference(self.reference)
-        if stage in {"docked", "minimized", "release"}:
+        if stage in {"docked", "minimized", "density", "release"}:
             name = "equilibrated" if stage == "release" else stage
-            self.refs[name] = frame.xyz[0].astype(float) * 10
+            if stage in {"docked", "minimized"}:
+                self.refs[name] = frame.xyz[0].astype(float) * 10
             np.savez(self.directory / f"{name}.npz", positions_nm=xyz, box_nm=box)
         frame.superpose(self.reference, atom_indices=self.metrics.fit, parallel=False)
         values, _ = self.metrics.measure(frame)
@@ -176,9 +198,10 @@ def simulate(config, directory, seed):
     )
     barostat = plain._build_barostat(runtime)
     groups = {}
+    reduced_force = None
     if config.equilibration:
         barostat.setFrequency(0)
-        groups = add_restraints(system, model, config)
+        groups, reduced_force = add_restraints(system, model, config)
     system.addForce(barostat)
     integrator = LangevinIntegrator(
         (5 if config.equilibration else 298) * unit.kelvin,
@@ -210,6 +233,9 @@ def simulate(config, directory, seed):
             "restraint_k_kcal_mol_angstrom2": config.restraint_k,
             "initial_restraints": config.initial_restraints,
             "restraint_indices": groups,
+            "restraint_references": {"initial": "docked.npz", "reduced": "density.npz"}
+            if config.equilibration
+            else {},
             "production_ns": config.simulation_time_ns,
             "report_interval_steps": config.report_interval,
             "early_rejection": "observe_only",
@@ -217,7 +243,7 @@ def simulate(config, directory, seed):
     )
     monitor = StageMonitor(sim, config, directory)
     prepared = perf_counter()
-    equilibrate(sim, barostat, seed, monitor, STAGES if config.equilibration else ())
+    equilibrate(sim, barostat, seed, monitor, reduced_force)
     equilibrated = perf_counter()
     plain._persistent_output = directory
     plain._segments = []
