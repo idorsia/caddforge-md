@@ -1,15 +1,15 @@
 # CADDForge MD Plugin
 
 Install this plugin with `python -m pip install caddforge-md`. It depends directly
-on `caddforge-core>=0.24.0`; Python imports and CLI commands still use `caddforge`.
+on `caddforge-core>=0.27.0`; Python imports and CLI commands still use `caddforge`.
 For the complete public toolbox, including user-facing extras, install
 `python -m pip install caddforge`. When migrating an existing environment, uninstall
 the former `caddforge` core distribution before installing renamed core and updated plugins.
 
 `caddforge-md` provides molecular dynamics workflows as plugins for CADDForge.
 
-MD 0.15.0 requires `caddforge-core>=0.24.0`, `caddforge-descriptors>=0.12.0`
-and `caddforge-docking>=0.8.0`. Its GUI extra requires `caddforge-gui>=0.7.0`.
+MD 0.16.0 requires `caddforge-core>=0.27.0`, `caddforge-descriptors>=0.15.0`
+and `caddforge-docking>=0.9.0`. Its GUI extra requires `caddforge-gui>=0.12.0`.
 
 ## Implemented Tools
 - [`fix-structure`](#tool-fix-structure)
@@ -24,7 +24,7 @@ and `caddforge-docking>=0.8.0`. Its GUI extra requires `caddforge-gui>=0.7.0`.
 - [`openbpmd`](#tool-openbpmd)
 - [`grand`](#tool-grand)
 - [`inducia`](#tool-inducia)
-- [`minimize`](#tool-minimize)
+- [`minimize`](#tool-minimize) (with [`ligand-parameters`](#reusing-ligand-parameters-md-ligand-parameters))
 
 ## Tool: `minimize`
 
@@ -77,6 +77,27 @@ the scientific workflow contains no scheduler-specific execution logic.
 Choose a fresh `run_directory` for each run; existing minimization outputs are
 preserved and cannot be overwritten by a new job.
 
+### Reusing ligand parameters (`md/ligand-parameters`)
+
+`md/ligand-parameters` generates GAFF2/AM1-BCC parameters for one ligand once and
+publishes `results/ligand_parameters/ligand_parameters.json`. Pass it as
+`ligand_parameters_path` to every `md/minimize` job of the same ligand to skip
+antechamber. The manifest is bound to the ordered ligand graph (atom order,
+elements, formal charges, bonds), so poses must be written with the same atom
+order. The pose coordinates replace the parameter conformer, and the result is
+validated like freshly generated parameters. All poses then share the charges of
+the parameterization conformer. See the MD guide in `caddforge-docs` for details.
+
+Keep the complete output directory together. The v2 manifest binds the source
+SDF, Antechamber AC evidence, MOL2 and FRCMOD by digest. Reuse checks the method,
+formal charge, ordered mapping and original bond evidence before inserting pose
+coordinates. Regenerate older bundles that lack this evidence.
+
+```bash
+caddforge show-config md ligand-parameters
+caddforge run md ligand-parameters --config ligand_parameters.yaml
+```
+
 ### Inputs and physical model
 
 Supply either `complex_pdb_path`, or `protein_pdb_path` plus a ligand pose in the
@@ -88,7 +109,14 @@ residue is selected by `lig_resname`, which must occur exactly once.
 
 Preparation preserves supplied atoms, protonation, ligand stereochemistry, and
 disulfides, adds only missing hydrogens, and rejects missing protein heavy atoms.
-Repair incomplete proteins upstream with `md/fix-structure`. Bare histidines need
+Repair incomplete proteins upstream with `md/fix-structure`. The one exception is
+opt-in: `terminal_oxt: reconstruct` places a missing chain-terminal `OXT`
+geometrically (planar carboxylate, reusing the `md/fix-structure` terminal repair),
+as structure predictors often omit it; the default `require` treats it as a missing
+heavy atom. The charged-terminal repair also normalizes terminal oxygen aliases
+and removes recognized terminal acid protons. The edit list and input and output
+checksums are in `preparation/inputs/terminal_oxt_repair.json`. The option cannot
+be combined with prepared Amber input or supplied protein-state records. Bare histidines need
 unambiguous hydrogen evidence or an explicit `residue_states` entry. Optional
 `protein_states_path` and `protein_links_path` must be provided together and match
 the input structure checksum. Covalent target ligands are rejected.
@@ -130,6 +158,43 @@ Automatic preparation also retains Antechamber's `ANTECHAMBER_AC.AC` bond
 evidence. The shared validator checks mapped atoms, coordinates, atom types,
 connectivity (including hydrogen attachments), and total formal charge against
 the authoritative ligand. A missing or inconsistent AC file fails preparation.
+
+#### AM1-BCC repeatability check
+
+With the MD wheel installed and one AmberTools installation first on PATH, run
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python scripts/qualify_charges.py NEW_DIRECTORY`.
+Use `--audit-only` to inspect saved intermediates. The script uses explicit
+hydrogens, RDKit seed 2026 and MMFF, then checks three runs per byte-identical
+input in separate directories. It requires AmberTools intermediates in the
+24.8 format. Results from one CPU pilot with AmberTools 24.8 follow. Residuals
+are raw minus formal charge in e.
+
+| Input | Residual across three runs | Decision |
+| --- | ---: | --- |
+| Ethanol | +0.000001 | Normalize |
+| Acetate | −0.000001 | Normalize |
+| Ethylammonium | −0.002001 | Reject per atom |
+| Zwitterionic glycine | 0 | Keep |
+| Phenol | −0.001000 | Normalize |
+| Caffeine | −0.001001 to −0.000998 | Normalize |
+| Hexadecane | −0.004002 | Normalize |
+| Eicosane | +0.001002 | Normalize |
+
+MMFF reached its iteration limit for eicosane. The same starting geometry was
+retained across runs. All 24 SQM optimizations reported convergence. In each run the pre-BCC AC,
+post-BCC AC and raw MOL2 sums agreed at six decimal places. Large residuals
+therefore arose upstream of final MOL2 formatting. SQM printed individual
+Mulliken charges to three decimals. This comparison cannot isolate the exact
+numerical cause. Only caffeine varied across runs, by up to 0.013 e on a mapped
+atom despite just 0.000003 e variation in total charge. Preserve and reuse
+verified parameters when identical charges matter.
+
+Ethylammonium would require about 0.000182 e per atom. This small panel cannot
+establish the effect of allowing larger corrections on observable properties
+or estimate failure rates for other chemistries or engines. Both limits remain
+in force. Each applied correction already triggers a warning. Rejected
+residuals list the exceeded limits in the report. Review the chemistry and
+intermediates before proceeding.
 
 Amber MOL2 bond tokens are not always literal chemical bond orders: for example,
 carboxylate C–O bonds can both be written as single bonds. Validation accepts
@@ -332,7 +397,7 @@ Required missing, malformed or mismatched records fail preparation and retain re
 evidence. Publication verifies the persistent copies before exposing result paths.
 Standalone repairs without recognized protein do not fabricate protein records;
 automatic MD preparation still requires the pair and reports why it is unavailable.
-These artifact-contract checks are included in MD 0.15.0.
+These artifact-contract checks are included in MD 0.16.0.
 
 Checkpoint or prebuilt Amber starts, existing chemistry records/mappings and conflicting
 hydrogen/custom-script settings disable automatic repair with an explanation. No
@@ -961,7 +1026,7 @@ caddforge run md gamd --config examples/gamd/complex.yaml
 Install the `gamd` extra plus AmberTools. `production_ns` is required;
 `repeats` and `seed` control independent runs. See the [protocol, examples,
 restart contract and scientific qualification limits](examples/gamd/README.md).
-GaMD is included in MD 0.15.0 and bundle 0.25.0 with core 0.24.0.
+GaMD is included in MD 0.16.0 and bundle 0.30.0 with core 0.27.0.
 Implementation tests do not establish target-system convergence or quantitative
 free-energy accuracy.
 
@@ -969,9 +1034,19 @@ free-energy accuracy.
 ### GaMD workbench setup, monitoring and analysis
 
 The workbench exposes **GaMD** (`md/gamd`) and the independent **GaMD analysis**
-(`md/gamd-analysis`) tool. Use core 0.24.0, MD 0.15.0 and GUI 0.7.0 in matching
+(`md/gamd-analysis`) tool. Use core 0.27.0, MD 0.16.0 and GUI 0.12.0 in matching
 controller and worker installations. Existing CLI/Python
 `md/gamd` configurations, including `mode: analyze`, remain supported.
+
+New GaMD simulations retain Amber bonds in `bonded_topology.json` beside each
+`simulation.json`. Keep both with the topology PDB, bias and coordinate files
+for independent analysis. The PDB supplies labels and reference positions.
+Pilot validation and reanalysis check atom correspondence before using the
+prepared bonds for periodic imaging and centroid validation. The default
+protein backbone fit excludes the mapped ligand, even for protein-like residue
+names. Explicit alternative fit selections remain available. Legacy simulations
+with decimal PDB serials still use PDB connectivity. Extended serials without a
+verified companion require a new simulation record with prepared connectivity.
 
 Choose Protein or Protein–ligand complex in Inputs. Complexes require an
 authoritative ligand SDF; supply charge/mapping details explicitly. Prepared Amber
@@ -1204,7 +1279,7 @@ For each run, artifacts are written under `runs/<date>/<job-id>/`:
     `output_dir` as pipeline-ready result paths
 - `stdout.log` / `stderr.log`: command and runtime logs
 
-Repeat jobs in MD 0.15.0 use core's shared execution graph.
+Repeat jobs in MD 0.16.0 use core's shared execution graph.
 Slurm submits all children and an explicit all-done finalizer; local execution
 uses one serial, optionally detached coordinator. Parent results are published
 without requiring a status query.
@@ -2419,3 +2494,138 @@ PyPI Trusted Publisher for the `idorsia` repository, `release.yml` workflow
 and `pypi` environment before pushing release tags. Runtime CADDForge
 dependencies must already be available publicly; publish core first,
 and publish docking/descriptors before MD.
+
+## Host v1 structures and trajectory alignment
+
+Fix Structure accepts one PDB model and installed OpenMM XML names such as
+`amber14-all.xml`. Custom XML stays in trusted standalone runs. Use the verified
+`output_pdb` and consult `atom_aliases` and `normalization` before transferring
+annotations. Repair may add, remove or rename atoms. Protein state and link
+reports are conditional on protein detection.
+
+Center and Align accepts one PDB topology and one XTC or CHARMM DCD segment.
+Supply the topology in trajectory order. These formats carry positions without
+atom identifiers, so review can reject count mismatches but cannot detect a
+permutation of equally many atoms. Use explicit bonds when unwrapping.
+Without bonds the workflow treats atoms as independent fragments.
+
+Pair `output_trajectory` with `output_structure` (frame zero, Å). Use
+`atom_map` for zero-based source and output indices, chain and segment identity,
+coordinate units, and the hashes of the pair, inputs and `frames` CSV. Times in
+that CSV are ps. Unknown timing is blank. XTC retains native steps and times
+(including irregular sampling), and stores coordinates in nm. DCD coordinates
+are in Å. The DCD header defines a step of ISTART + frame × NSAVC, with DELTA
+in AKMA time units. The same DCD clock now drives frame selection and clustering.
+Restrict physical-time selections to finite, increasing clocks. Do not assume
+that another producer's DCD defaults describe a simulation clock or that a
+restart segment continues the previous segment's clock.
+
+For standalone XTC to DCD conversion, provide at least two frames with regular
+increasing timestamps. The DCD indexing clock encodes physical frame times and
+may differ from the original integration step counter. Keep the original XTC
+for simulation step provenance. DCD to XTC retains the header-derived steps.
+
+### Local method setup
+
+The Workbench uses the registered models for Center and Align, Extract Frames,
+Cluster Representatives, Minimize, GRAND and Inducia. Choose the matching
+Inputs group before changing Method settings. Review validates the resulting
+model. A successful review does not qualify the local engines.
+
+- Minimize takes a protein or complex plus ligand. The prepared Amber route
+  requires the complex, topology, coordinates and verified mapping together.
+  Automatic preparation requires AmberTools including pdb4amber, antechamber,
+  parmchk2 and tleap. Use the native interface for additional cofactors.
+- GRAND uses the complex, ligand template and residue name. For both GRAND
+  and Minimize supply protein states and links together if using repair reports.
+- Inducia takes one receptor and one query. Template mode adds a template
+  ligand. Auto mode takes an autobox ligand or three center coordinates and
+  three box dimensions in receptor Å. Clear incompatible inputs when changing
+  modes. Workbench and Host use installed GNINA and OpenBPMD settings. Use
+  CLI or Python for custom engines, arguments and external model files.
+- Centering uses MDAnalysis masks. Extraction and clustering use MDTraj masks.
+  Select a slice with an exclusive stop or a final time interval in ns.
+  Extraction also accepts a single zero-based frame. For ligand export supply
+  one matching residue in template atom order including hydrogens. Elements
+  and available connectivity are checked. Missing bonds or symmetric atoms
+  may leave order unverifiable.
+
+Host selection requires finite increasing source timestamps. The portable
+`selection` JSON uses zero-based atom and frame indices. For extraction,
+`source_atoms` and `source_frames` follow output order, `steps` and `time_ps`
+follow the selected frames. Pair the first-frame PDB (Å) with the optional
+multi-frame XTC (nm). Per-frame PDB directories remain local to standalone
+runs. For clustering, `cluster_atoms` drive the calculation and `source_atoms`
+describe the exported structures. Each representative records one-based
+population rank, population, source frame, step, time in ns and its PDB
+member and SHA-256 in the `representative_files` ZIP. The standalone complex
+in the response corresponds to rank one. Optional ligand SDF coordinates
+come from the separately declared `ligand_source_atoms` and `ligand_source_frame`.
+
+### MD readiness profiles
+
+The Host v1 `readiness` operation accepts `tool` and `target`. Check `planning`
+and `local` separately. Only a probe performed on the allocated worker can
+qualify `allocated`. The process bridge returns unknown for that target.
+A profile describes dependencies. Check the descriptor's operation blockers
+before offering a portable run. GaMD, GaMD Analysis, OpenBPMD, Plain MD and
+Trajectory Analysis currently expose only readiness through this API.
+
+| Tool | Worker environment and force fields |
+| --- | --- |
+| Fix Structure | Install the `fix-structure` extra for OpenMM 8.2–8.x. The host also needs OpenMM to verify selected XML files. Use installed names such as `amber14-all.xml`. |
+| Minimize | Install `minimize`. Automatic preparation uses AmberTools with ff14SB, TIP3P and GAFF2. |
+| GaMD | Install `gamd`. Automatic preparation uses AmberTools with ff19SB, OPC and GAFF2. Existing prepared-system and resume validation still applies. |
+| GaMD Analysis, Trajectory Analysis | MDTraj, plotting and numerical dependencies. Analysis uses saved data. |
+| Center and Align | MDAnalysis on both targets. |
+| Extract Frames, Cluster Representatives | MDAnalysis for pairing, MDTraj and RDKit for export. |
+| Plain MD | OpenMM, OpenMMForceFields, OpenFF Toolkit and units. Default ff14SB, TIP3P, ion and phospho XMLs, SMIRNOFF for additional molecules. |
+| GRAND | OpenMM, OpenMMTools, GRAND, OpenMMForceFields, OpenFF Toolkit and units, AmberTools GAFF 2.2.20, ff14SB and TIP3P. |
+| OpenBPMD | AmberTools with ff14SB, TIP3P and GAFF2, OpenMM CUDA, pandas, MDAnalysis and MDTraj. |
+| Inducia | GRAND and OpenBPMD plus the docking and descriptor plugins, GNINA, and Java 21 with PyOCL for template alignment. The complete profile includes template dependencies even in auto mode. |
+
+Install the matching plugin wheel with the desired extras in the target
+environment. The base package also installs Core, Descriptors and Docking.
+AmberTools and the OpenFF scientific stack need separate provision, typically
+through conda-forge. Activate that environment before starting the host.
+The installed `caddforge-md-check` helper checks the parmchk2 usage signature,
+sqm availability and readable leaprc files under AMBERHOME or the executable
+prefix. Other command checks use help or version output. OpenBPMD and Inducia additionally
+test creation of a one-particle CUDA context on the target and the required ion
+parameters. The check runs no integration steps. These probes cannot establish
+GAFF parameter coverage or arbitrary XML compatibility.
+For automatic preparation, review requires the AmberTools checks. With a
+validated prepared topology, coordinates and mapping, their absence alone
+does not prevent review. Use Core with `required_without_input` support for
+this distinction. Older compatible Hosts conservatively require both routes'
+dependencies.
+
+Explicit ligand maps require a complex and template checksum and nonempty,
+one-to-one pairs of PDB serials and zero-based template indices. The worker
+also checks actual heavy-atom coverage, elemental identity and connectivity.
+
+### Trajectory clocks
+
+For CHARMM DCD input, extraction and clustering use the recorded integration
+step, initial step and saving interval. A 5 ps window ending at 15 ps includes
+the 10 ps frame. For missing spacing use an explicit frame index or slice in
+the standalone workflows. Unknown times are null and cannot support a
+physical-time request. Portable selections require a verified clock.
+Strided DCD exports adjust the initial step and interval. For irregular XTC
+timestamps keep XTC output. DCD conversion requires a regular clock.
+When centering converts XTC to DCD, the frame map preserves the original
+simulation steps separately from the DCD indexing clock. Keep any replica
+manifest with the trajectory. A continuous indexing clock cannot establish
+physical continuity across replica boundaries.
+Reverse slices retain original frame order and times in the manifest. Their DCD files use zero spacing because the format requires a forward clock.
+
+## Clustering complexes (`md/cluster-complexes`, unreleased)
+
+Run `caddforge show-config md cluster-complexes` to review the criteria and
+supply pose manifests with `pose_id`, `pose_file`, one-based
+`source_record_index` and `receptor_file`. Use
+`caddforge run md cluster-complexes --config clusters.yaml` to produce
+membership, pocket and representative tables. Complete linkage requires each
+pair to satisfy the available enabled criteria. A pair with no comparable
+enabled metric stays separate, including a side-chain-only comparison in a
+glycine pocket. Thresholds need application-specific validation.

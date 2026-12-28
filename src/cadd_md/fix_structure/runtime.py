@@ -69,9 +69,12 @@ def run_repair(
                 if work != root:
                     source = work / "inputs" / source.name
                     copy_verified(original.input_pdb, source)
-                forcefields = stage_forcefields(
-                    original.forcefields, work / "forcefields"
-                )
+                if "host_review" in job.metadata:
+                    from cadd_md.forcefield_assets import installed_forcefields
+
+                    forcefields = installed_forcefields(original.forcefields)
+                else:
+                    forcefields = stage_forcefields(original.forcefields, work / "forcefields")
                 workflow.config = original.model_copy(
                     update={"input_pdb": source, "forcefields": forcefields}
                 )

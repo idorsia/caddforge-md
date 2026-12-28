@@ -381,10 +381,7 @@ def test_real_cli_example_contract(tmp_path, monkeypatch):
 
     from cadd_md.tool import PlainMDTool
 
-    monkeypatch.setenv(
-        "CADD_FORGE_DEV_PLUGINS",
-        "cadd_md.tool:PlainMDTool,cadd_md.tool:TrajectoryAnalysisTool",
-    )
+    monkeypatch.delenv("CADD_FORGE_DEV_PLUGINS", raising=False)
     assert not next(
         p for p in PlainMDTool.input_ports if p.name == "molecules"
     ).required

@@ -136,6 +136,15 @@ def normalize_generated_mol2(
                 ),
             )
             if abs(delta) > TOTAL_LIMIT or abs(offset) > ATOM_LIMIT:
+                report["residual_classification"] = "outside_normalization_bounds"
+                report["exceeded_limits"] = [
+                    name
+                    for name, value, limit in (
+                        ("total", delta, TOTAL_LIMIT),
+                        ("per_atom", offset, ATOM_LIMIT),
+                    )
+                    if abs(value) > limit
+                ]
                 raise ValueError(
                     f"Generated MOL2 charge residual {delta} e exceeds normalization bounds "
                     f"(total {TOTAL_LIMIT} e; per atom {ATOM_LIMIT} e). "

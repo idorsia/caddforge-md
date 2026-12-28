@@ -90,13 +90,13 @@ def test_pyproject_registers_entry_point_and_dependencies() -> None:
         "cadd_md.tool:InduciaTool"
     )
     dependencies = set(payload["project"]["dependencies"])
-    assert "caddforge-core>=0.24.0" in dependencies
-    assert "caddforge-descriptors>=0.12.0" in dependencies
-    assert "caddforge-docking>=0.8.0" in dependencies
+    assert "caddforge-core>=0.27.0" in dependencies
+    assert "caddforge-descriptors>=0.15.0" in dependencies
+    assert "caddforge-docking>=0.9.0" in dependencies
 
 
 def test_cli_discovers_inducia_and_shows_complete_config(monkeypatch) -> None:
-    monkeypatch.setenv("CADD_FORGE_DEV_PLUGINS", "cadd_md.tool:InduciaTool")
+    monkeypatch.delenv("CADD_FORGE_DEV_PLUGINS", raising=False)
     runner = CliRunner()
 
     listed = runner.invoke(app, ["list-tools"])

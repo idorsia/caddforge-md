@@ -192,11 +192,26 @@ def _automatic(
         "set default PBRadii mbondi2",
         f"PROT = loadpdb {leap_path(protein_output)}",
     ]
+    output_structure = read_pdb(protein_output)
     protein_keys = {
         (r.chain_id, r.number, r.insertion_code): i + 1
-        for i, r in enumerate(read_pdb(protein_output).residues)
+        for i, r in enumerate(output_structure.residues)
+    }
+    # tleap's loadpdb honors the PDB's CONECT records, and an explicit ``bond``
+    # command for the same atom pair is then a duplicate bond specification that
+    # aborts LEaP. Only request bonds the loaded file does not already carry.
+    output_atoms = {
+        (residue_key(output_structure.residues[a.identity.residue_index]), a.identity.name): a
+        for a in output_structure.atoms
+    }
+    serialized_bonds = {
+        frozenset((first, second)) for first, second, _ in output_structure.bonds
     }
     for link in links.links:
+        first_atom = output_atoms[link.first.key()]
+        second_atom = output_atoms[link.second.key()]
+        if frozenset((first_atom.identity.index, second_atom.identity.index)) in serialized_bonds:
+            continue
         a, b = link.first.residue, link.second.residue
         first = protein_keys[(a.chain_id, a.number, a.insertion_code)]
         second = protein_keys[(b.chain_id, b.number, b.insertion_code)]
@@ -214,17 +229,30 @@ def _automatic(
                 component_dir / "component.mol2",
                 component_dir / "component.frcmod",
             )
-            evidence = parameterize_gaff2(
-                inputs.molecules[i],
-                sdf_path=component_dir / "authoritative.sdf",
-                mol2_path=mol2,
-                frcmod_path=frcmod,
-                residue_name=residue.name,
-                run=CommandRunner(component_dir / "commands", summary, summary_path),
-                ac_path=component_dir / "commands" / "antechamber" / "ANTECHAMBER_AC.AC",
-                parmchk_forcefield="gaff2",
-                charge_reports=summary.setdefault("charge_validation", []),
-            )
+            if config.ligand_parameters_path is not None and i == inputs.ligand_residue_index:
+                from cadd_md.ligand_parameters.core import apply_ligand_parameters
+
+                mol2, frcmod, evidence = apply_ligand_parameters(
+                    config.ligand_parameters_path,
+                    inputs.molecules[i],
+                    component_dir,
+                    residue_name=residue.name,
+                )
+                summary["physical_model"]["charges"] = (
+                    "AM1-BCC (supplied by md/ligand-parameters; charges from the parameter conformer)"
+                )
+            else:
+                evidence = parameterize_gaff2(
+                    inputs.molecules[i],
+                    sdf_path=component_dir / "authoritative.sdf",
+                    mol2_path=mol2,
+                    frcmod_path=frcmod,
+                    residue_name=residue.name,
+                    run=CommandRunner(component_dir / "commands", summary, summary_path),
+                    ac_path=component_dir / "commands" / "antechamber" / "ANTECHAMBER_AC.AC",
+                    parmchk_forcefield="gaff2",
+                    charge_reports=summary.setdefault("charge_validation", []),
+                )
             if "ATTN" in frcmod.read_text():
                 raise ValueError(
                     f"Component residue {i} has unresolved GAFF2 parameters; "
@@ -334,6 +362,7 @@ def prepare_complex(config: MinimizeConfig, directory: Path) -> PreparedComplex:
             for path in (
                 config.complex_pdb_path or config.protein_pdb_path,
                 config.ligand_path,
+                *([config.ligand_parameters_path] if config.ligand_parameters_path else []),
             )
         }
         if config.amber_topology_path is None:

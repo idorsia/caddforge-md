@@ -175,6 +175,8 @@ def _inputs(config: GaMDConfig, directory: Path) -> tuple[Any, Any]:
     from cadd_md.protein_states import PROTEIN_NAMES
 
     config_view = SimpleNamespace(**config.model_dump())
+    config_view.ligand_parameters_path = None
+    config_view.terminal_oxt = "require"
     config_view.cofactors, config_view.isolated_ion_residue_indices, config_view.metal_sites = (
         [],
         [],
@@ -339,6 +341,10 @@ def prepare_system(config: GaMDConfig, directory: Path, master_seed: int) -> Pre
         )
         from cadd_md.protein_states import PROTEIN_NAMES
 
+        summary["ligand_indices"] = [
+            a.index for a in prmtop.topology.atoms()
+            if a.residue.index < len(order) and order[a.residue.index] == inputs.ligand_residue_index
+        ]
         summary["protein_indices"] = [
             a.index for a in prmtop.topology.atoms() if a.residue.name in PROTEIN_NAMES
         ]

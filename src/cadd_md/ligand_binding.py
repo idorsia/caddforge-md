@@ -32,6 +32,26 @@ class ExplicitLigandMap(ContractRecord):
     atom_pairs: list[AtomMapPair]
 
 
+def validate_map_inputs(path: Path, complex_path: Path, template: Path) -> None:
+    """Check explicit serial correspondence before dispatch without generating poses."""
+    from caddforge.core.compression import materialize_uncompressed
+
+    with materialize_uncompressed(path) as data:
+        record = ExplicitLigandMap.model_validate_json(data.read_bytes())
+    pairs = record.atom_pairs
+    if not pairs or len({p.complex_atom_serial for p in pairs}) != len(pairs) or len(
+        {p.template_atom_index for p in pairs}
+    ) != len(pairs):
+        raise ValueError("Explicit ligand atom map must be nonempty and one-to-one")
+    for source, expected in (
+        (complex_path, record.complex_sha256),
+        (template, record.template_sha256),
+    ):
+        with materialize_uncompressed(source) as plain:
+            if sha256_file(plain) != expected:
+                raise ValueError("Explicit ligand atom-map checksum does not match its inputs")
+
+
 @dataclass
 class BoundTemplate:
     molecule: Any

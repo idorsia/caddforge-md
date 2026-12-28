@@ -218,6 +218,12 @@ class RuntimeFiles:
                 Path(paths.get("replicas_manifest") or paths["simulation_record"])
             )
         filenames = {payload["topology"]}
+        if "bonded_topology" in payload:
+            from .connectivity import COMPANION
+
+            if payload["bonded_topology"] != COMPANION:
+                raise ValueError("Unexpected bonded topology filename")
+            filenames.add(COMPANION)
         if payload.get("schema_version") == 2:
             filenames.update((payload["trajectory"], payload["bias"]))
         for chunk in payload["chunks"]:

@@ -23,6 +23,7 @@ from .gui_api.openbpmd_api import router as openbpmd_router
 from .trajectory_analysis.gui import analysis_draft, analysis_view
 from .gamd.gui import tool_specs as gamd_specs
 from .fix_structure.gui import tool_spec as fix_structure_spec
+from .method_gui import method_specs
 from .preparation_contract import preparation_specs
 from .forcefield_assets import retain_assets
 
@@ -50,7 +51,7 @@ def openbpmd_analysis(job: Job, result: Result | None) -> dict:
 class MDGuiExtension:
     """GUI extension manifest for MD tools."""
 
-    tools = gamd_specs() + (
+    tools = gamd_specs() + method_specs() + (
         fix_structure_spec(),
         GuiToolSpec(
             "md/plain-md",
