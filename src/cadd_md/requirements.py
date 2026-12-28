@@ -109,8 +109,21 @@ def requirements(name: str) -> Requirements:
         )
         if name == "gamd":
             local += (traj, package("matplotlib"))
-    elif name in ("gamd-analysis", "trajectory-analysis"):
+    elif name in ("gamd-analysis", "trajectory-analysis", "pose-stability-analysis"):
         local = (traj, package("matplotlib"), *math)
+    elif name == "pose-stability":
+        local = (
+            engine,
+            *openff,
+            package("openff-interchange"),
+            package("openforcefields"),  # Python distribution of openff-forcefields
+            package("openff-nagl"),
+            package("openff-nagl-models"),
+            chemistry,
+            traj,
+            package("matplotlib"),
+            *math,
+        )
     elif name == "plain-md":
         local = (engine, *openff, traj)
     elif name in ("grand", "openbpmd", "inducia"):

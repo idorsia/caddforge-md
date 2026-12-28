@@ -20,7 +20,7 @@ def test_all_profiles(client):
         for tool in client.call("catalog")["tools"]
         if tool["id"].startswith("md/")
     }
-    assert len(tools) == 14
+    assert len(tools) == 16
     for name, tool in tools.items():
         requirements = Requirements.model_validate(tool["spec"]["requirements"])
         assert requirements.planning is not None and requirements.local
@@ -32,9 +32,28 @@ def test_all_profiles(client):
             "md/gamd-analysis",
             "md/openbpmd",
             "md/plain-md",
+            "md/pose-stability",
+            "md/pose-stability-analysis",
             "md/trajectory-analysis",
         }:
             assert tool["blockers"]["execution"]
+
+    def local_packages(name):
+        return {c["name"] for c in tools["md/" + name]["spec"]["requirements"]["local"]}
+
+    analysis = local_packages("pose-stability-analysis")
+    assert analysis == local_packages("trajectory-analysis")
+    assert "openmm" not in analysis
+    simulation = local_packages("pose-stability")
+    assert analysis | local_packages("plain-md") <= simulation
+    assert {
+        "rdkit",
+        "openff-interchange",
+        "openforcefields",
+        "openff-nagl",
+        "openff-nagl-models",
+    } <= simulation
+
     for name in ["fix-structure", "minimize", "gamd"]:
         checks = tools["md/" + name]["spec"]["requirements"]["local"]
         assert any(c["name"] == "openmm" and c["extra"] == name for c in checks)

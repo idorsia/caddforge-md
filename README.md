@@ -18,6 +18,8 @@ and `caddforge-docking>=0.9.0`. Its GUI extra requires `caddforge-gui>=0.12.0`.
 - [`cluster-representative`](#tool-cluster-representative)
 - [`gamd`](#tool-gamd)
 - [`plain-md`](#tool-plain-md)
+- [`pose-stability`](#tool-pose-stability)
+- [`pose-stability-analysis`](#tool-pose-stability-analysis)
 - [`trajectory-analysis`](#tool-trajectory-analysis)
 - [`openbpmd`](#tool-openbpmd)
 - [`grand`](#tool-grand)
@@ -1281,6 +1283,210 @@ Repeat jobs in MD 0.16.0 use core's shared execution graph.
 Slurm submits all children and an explicit all-done finalizer; local execution
 uses one serial, optionally detached coordinator. Parent results are published
 without requiring a status query.
+
+## Tool: `pose-stability`
+
+Run **one docked complex per job** from the GUI, CLI or Python. The tool validates
+the bound pose, prepares an explicit-solvent OpenMM system, minimizes it, runs
+staged equilibration and production, and scores all requested durations in one job.
+It uses the Plain MD force field builder, protein preparation, solvation, barostat
+and production reporters. The existing Plain MD defaults are unchanged.
+
+```bash
+caddforge show-config md pose-stability
+caddforge run md pose-stability --config examples/pose_stability/reference.yaml
+```
+
+Edit both paths in the [reference configuration](examples/pose_stability/reference.yaml)
+before running. **The default is 100 ns of production per replica.** For a shorter
+pilot change `simulation_time_ns`. The following is a complete minimal example.
+
+```yaml
+complex_pdb_path: compound_pose_0001_complex.pdb
+ligand_path: compound_pose_0001_ligand.sdf
+lig_resname: LIG
+simulation_time_ns: 5
+```
+
+The execution environment needs OpenMM, OpenMMForceFields, the OpenFF toolkit,
+Interchange, the Sage 2.3.0 force field and its NAGL charge model. For example,
+in a dedicated conda environment install `openmm`, `openmmforcefields`,
+`openff-toolkit`, `openff-interchange`, `openff-forcefields`, `openff-nagl`
+and `openff-nagl-models` from conda-forge alongside the MD plugin. The force
+field identifier is pinned to `openff-2.3.0`. The worker must be able to read
+the model and write its cache. Use a separate directory for every job.
+
+### Required pair and coordinate ownership
+
+- `complex_pdb_path` contains the protein and exactly one target residue named
+  by `lig_resname`. It supplies **all existing coordinates**, including any
+  receptor adjustments from flexible docking.
+- `ligand_path` is a required, single-record SDF for that ligand. It supplies
+  connectivity, bond orders, formal charges, protonation and stereochemistry.
+  SDF coordinates are ignored. For GNINA flexible docking pair `complex_file`
+  with `ligand_pose_file` from the same completed manifest row.
+- Supplied ligand atoms retain their positions. Missing ligand hydrogens are
+  placed from the SDF chemistry. Mismatched heavy atoms, contradictory stereo,
+  covalent attachments and ambiguous chemistry stop the job. A verified
+  `ligand_atom_map_path` can resolve atom ambiguity. Resolve alternate locations
+  and repair incomplete proteins upstream. Optional `protein_states_path` and
+  `protein_links_path` must match this exact complex and each other.
+  Additional components must be supported by the selected force fields.
+  Preparation failures receive no stability classification.
+
+### Reference protocol and assumptions
+
+The simulation follows section 2.2 of [Herbst et al., ChemMedChem (2026)](https://doi.org/10.1002/cmdc.70567)
+starting with the supplied docked system. Protein preparation and docking in
+the paper used other software. This is an OpenMM implementation of the MD stages.
+It uses Amber ff14SB, Sage 2.3.0, TIP3P with OpenMM's Amber14 ion parameters,
+1.2 nm solvent padding, neutralization and 150 mM NaCl. PME uses a 0.9 nm
+cutoff and 0.8 nm switching distance for Lennard-Jones interactions. Bonds to
+hydrogen are constrained for 2 fs integration with standard masses. A Langevin
+integrator uses 2/ps friction. NPT uses 298 K and 1 atm with barostat attempts
+every 25 steps.
+
+| Boundary | Elapsed time | Operation |
+|---|---:|---|
+| Docked | 0 ps | Record the prepared coordinates before minimization |
+| Minimized | 0 ps | Minimize under the initial restraints |
+| Heating | 15 ps | Raise temperature from 5 to 298 K under NVT |
+| Density | 65 ps | Hold initial restraints under NPT |
+| Backbone and ligand | 115 ps | Restrain the protein backbone and ligand at their 65 ps positions |
+| Release | 165 ps | Reduce restraint strength to zero |
+| Production | New time origin | Save frame zero and run unrestrained NPT |
+
+The paper says “nonsolute atoms” for the initial restraints. Its precise
+selection and harmonic convention need confirmation. The default
+`initial_restraints: nonsolute` selects water and monatomic sodium/chloride.
+`solute_heavy` selects the other heavy atoms. The implementation interprets
+25 kcal/mol as a spring constant of 25 kcal/mol/Å² with energy ½ k Δr².
+Temperature and restraint ramps update every 1 ps.
+
+The paper leaves the reference positions at the restraint switch unspecified.
+Initial restraints use the prepared coordinates (`docked.npz`). At 65 ps the
+backbone and ligand restraints use the coordinates at the end of density
+equilibration (`density.npz`). This avoids a sudden pull toward the input pose
+if the ligand moved during the first 65 ps. The docked pose remains the reference
+for equilibration diagnostics. `protocol.json` records the reference files,
+atom indices and simulation parameters.
+
+For controlled comparisons, `equilibration: false` runs unrestrained minimization
+and then production from the minimized state. `padding` is configurable in nm.
+
+### Scores and files
+
+- `pose-summary.json` includes per-stage measurements, seeds, replica decisions
+  and the overall decision. `pose-summary.csv` has one row per replica.
+  Separate replicas run serially within the job. Unanimous keep or reject
+  determines the result. A split or any quality flag gives review.
+- `windows.csv` reports cumulative production windows. By default these end at
+  0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50 and 100 ns. Only reachable windows and
+  the full duration are included. Choose times that span at least two complete
+  reporting intervals. Each window scores its own final half by default.
+- Per-replica `equilibration.csv` measures movement from the docked pose at each
+  boundary. `would_reject` is a diagnostic using the instantaneous RMSD cutoff.
+  **Early rejection is observation-only.** Every successful replica continues
+  to production. `timing.json` records wall times. Full-precision reference
+  positions and periodic boxes are saved in nm in NPZ files.
+- Production `ligand_rmsd` uses the production start after protein alignment.
+  `docked_rmsd` and `minimized_rmsd` independently fit to the other references.
+  `reference_disagreement` flags a different cutoff outcome for the docked
+  and production-start references. The production-start score drives the decision.
+- A keep result exposes `retained_complex` (input PDB) and `retained_ligand`
+  (chemistry-resolved SDF in the docked pose). All outcomes retain diagnostics,
+  topology, trajectories, native state data, plots and provenance. The simulation
+  manifest contains exact topology and time mappings for independent reanalysis.
+- The 2.5 Å cutoff is provisional. The planned benchmark will maximize decoy
+  rejection at **at least 90% cumulative near-native retention**. No short-run
+  or equilibration threshold has been validated against that target.
+
+## Tool: `pose-stability-analysis`
+
+Choose **Analyze pose stability** on a completed Plain MD result to prefill the
+OpenMM topology, trajectories and time mappings. Check the ligand selection before
+submitting. This CPU analysis reads saved trajectories and leaves the simulation
+unchanged. Use unbiased production trajectories. Known biased inputs are refused.
+
+```bash
+caddforge show-config md pose-stability-analysis
+caddforge run md pose-stability-analysis --config pose.yaml
+```
+
+```yaml
+backend: local
+sources:
+  - id: pose_01
+    topology_path: runs/example/results/output/topology.json
+    trajectory_path: runs/example/results/output/traj.xtc
+    trajectory_format: xtc
+    sampling_semantics: unbiased
+ligand_selection: resname LIG
+duration_ns: 5
+window_fraction: 0.5
+cutoff_angstrom: 2.5
+```
+
+Use the exact source entries from the Plain MD simulation manifest, including
+any restart boundaries and engine-time mappings. DCD requires complete time
+mappings. Select a single whole, bonded ligand residue including its hydrogens.
+The same selection applies to every source. Protein fitting, periodic imaging,
+optional common reference, frame slicing and preview controls follow
+[`trajectory-analysis`](#tool-trajectory-analysis).
+
+For a duration comparison, run the same analysis with `duration_ns` set to 1,
+2, 5 or null (all selected frames). Each segment starts at its first selected
+saved frame. The limit is inclusive and measured from that frame, which may be
+later than production step zero. Check the actual elapsed times in the output.
+The default reference is that first frame, so movement before it cannot be
+detected. Save frames frequently and supply an ordered common reference when
+the original starting pose is needed.
+
+### Decisions and quality checks
+
+The filter averages ligand heavy-atom RMSD after protein backbone alignment over
+the final half of selected elapsed time. Each saved frame in that window has
+equal weight. Values below 2.5 Å give **keep**, otherwise **reject**. The
+fixed descriptive bands change at 1.82, 2.5 and 3.0 Å independently of the
+configured cutoff. The cutoffs come from [Herbst et al., ChemMedChem
+(2026)](https://doi.org/10.1002/cmdc.70567) on 100 ns redocking simulations.
+**Short-run decisions are exploratory.** Stability alone cannot establish
+pose correctness, affinity or activity.
+
+A segment gets **review** if fewer than two frames contribute to either window,
+mean Cα RMSD exceeds 4 Å in the final 20 ns, or its fitted slope reaches
+0.05 Å/ns. For segments shorter than 20 ns the mean uses the whole segment
+and the slope is reported without enforcing its threshold. The study's
+absolute cutoffs are configurable. Check for preparation issues before interpreting
+an unstable protein as evidence against a pose.
+
+### Results
+
+`pose-summary.csv` and `pose-summary.json` contain one decision per source and
+restart segment. Each source has a full `pose-frames.csv` in the analysis directory.
+Distances are in Å, times in ns and slopes in Å/ns. Additional descriptors do
+not change the RMSD decision.
+
+- Internal heavy-atom RMSD uses a ligand-only fit. Center-of-mass displacement
+  includes hydrogens. Site RMSD refits backbone atoms of reference residues
+  within 6 Å of the ligand. An insufficient local fit gives a missing value.
+- Contact retention measures the fraction of reference protein residues still
+  within 4 Å by heavy-atom distance. Fingerprint similarity is the Jaccard index
+  of residue contacts and directional hydrogen-bond features.
+- Geometric hydrogen bonds use explicit N/O donors and N/O acceptor candidates,
+  H–acceptor distance below 2.5 Å and donor–H–acceptor angle above 120°.
+  JSON reports donor/acceptor occupancies by zero-based topology indices.
+  Missing hydrogens or undefined fractions yield missing values.
+- Symmetry RMSD minimizes over the identity and `symmetry_permutations`, each
+  a complete zero-based ordering of the selected heavy atoms in topology order.
+  For example, `[[2, 1, 0]]` swaps equivalent ends of a three-heavy-atom ligand.
+  Verify chemical equivalence yourself. The tool checks elements and heavy-atom
+  connectivity because engine bond orders and stereochemistry can be incomplete.
+- Ligand drift is the linear RMSD slope. Variability is the population standard
+  deviation. Set `compare_replicas: true` only for independent repeats of one
+  pose with matching ligand atom identities and one segment each. At least two
+  non-review decisions are needed for pairwise agreement and between-run RMSD
+  standard deviation.
 
 ## Tool: `trajectory-analysis`
 

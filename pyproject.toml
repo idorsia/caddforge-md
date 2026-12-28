@@ -33,6 +33,8 @@ caddforge-md-check = "cadd_md.engine_probe:main"
 [project.entry-points."caddforge.tools"]
 md-openbpmd = "cadd_md.tool:OpenBPMDTool"
 md-trajectory-analysis = "cadd_md.tool:TrajectoryAnalysisTool"
+md-pose-stability-analysis = "cadd_md.tool:PoseAnalysisTool"
+md-pose-stability = "cadd_md.tool:PoseStabilityTool"
 md-plain-md = "cadd_md.tool:PlainMDTool"
 md-fix-structure = "cadd_md.tool:FixStructureTool"
 md-center-and-align = "cadd_md.tool:CenterAndAlignTool"

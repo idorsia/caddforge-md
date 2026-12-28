@@ -1,0 +1,18 @@
+# One docked protein–ligand complex and its ligand chemistry.
+# Replace both paths. The ligand coordinates always come from the complex.
+backend: local
+complex_pdb_path: complex.pdb
+ligand_path: ligand.sdf
+lig_resname: LIG
+seed: 152
+repeats: 1
+ph: 7.4
+padding: 1.2                     # nm
+equilibration: true
+initial_restraints: nonsolute    # literal reading of §2.2, see README
+restraint_k: 25.0                # kcal/mol/Å²
+simulation_time_ns: 100          # production only
+report_interval: 5000            # 10 ps at 2 fs
+analysis_times_ns: [0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50, 100]
+window_fraction: 0.5
+cutoff_angstrom: 2.5

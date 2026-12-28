@@ -6,6 +6,7 @@ import csv
 import math
 from bisect import bisect_right
 from collections.abc import Iterator
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -130,6 +131,8 @@ def analyze_source(
     out: Path,
     *,
     budget: int,
+    observer_factory=None,
+    duration_ns: float | None = None,
     max_plot_points: int = 2000,
     max_preview_frames: int | None = None,
 ) -> dict:
@@ -170,6 +173,7 @@ def analyze_source(
         return float(saved_time)
 
     selected_segments = set()
+    time_bounds = {}
     reporter = current_reporter()
     if reporter:
         reporter.stage("indexing", summary=f"Reading saved frames for {source.id}")
@@ -193,8 +197,17 @@ def analyze_source(
                 and (config.stop_frame is None or index < config.stop_frame)
                 and (index - config.start_frame) % config.stride == 0
             ):
+                bounds = time_bounds.setdefault(
+                    raw_segment, [physical_time, physical_time]
+                )
+                if (
+                    duration_ns is not None
+                    and physical_time - bounds[0] > duration_ns * 1000
+                ):
+                    continue
                 selected_count += 1
                 selected_segments.add(raw_segment)
+                bounds[1] = physical_time
         total += len(chunk)
     if any(segment.stop_frame > total for segment in source.frame_time_segments):
         raise ValueError("Engine time mapping extends beyond the saved trajectory")
@@ -270,7 +283,13 @@ def analyze_source(
                 rmsf_ordinal += 1
             segments[-1]["frames"] = count
 
+    observer = (
+        observer_factory(config, source, topology, out, total)
+        if observer_factory
+        else nullcontext()
+    )
     with (
+        observer as measurements,
         series_path.open("w", newline="") as handle,
         (out / "rmsf.csv").open("w", newline="") as rmsf_handle,
     ):
@@ -306,6 +325,10 @@ def analyze_source(
                     index < config.start_frame
                     or (config.stop_frame is not None and index >= config.stop_frame)
                     or (index - config.start_frame) % config.stride
+                    or (
+                        duration_ns is not None
+                        and physical_time > time_bounds[raw_segment][1]
+                    )
                 ):
                     continue
                 if selected_segment != raw_segment:
@@ -340,6 +363,15 @@ def analyze_source(
                 if segment_reference is None:
                     segment_reference = reference or frame[:]
                 frame.superpose(segment_reference, atom_indices=fit, parallel=False)
+                if measurements is not None:
+                    measurements.observe(
+                        segment_id,
+                        index,
+                        physical_time,
+                        time_bounds[raw_segment],
+                        frame,
+                        segment_reference,
+                    )
                 coordinates = frame.xyz[0, rmsf].astype(np.float64)
                 count += 1
                 if mean is None:
@@ -404,6 +436,7 @@ def analyze_source(
         "source_frames": total,
         "analyzed_frames": selected_count,
         "frame_range": [config.start_frame, config.stop_frame, config.stride],
+        **({"duration_ns": duration_ns} if duration_ns is not None else {}),
         "declared_segment_start_frames": source.segment_start_frames,
         "engine_time_segments": [
             segment.model_dump() for segment in source.frame_time_segments
@@ -526,6 +559,8 @@ def analyze_source(
         result["images"].append(
             {"path": f"{source.id}/{image}", "label": series["label"]}
         )
+    if measurements is not None:
+        measurements.complete(result, max_plot_points)
     return result
 
 

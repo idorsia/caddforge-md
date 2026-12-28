@@ -10,6 +10,8 @@
     "tests/test_center_and_align_workflow.py",
     "tests/test_plain_md_workflow.py",
     "tests/test_plain_md_repeats.py",
+    "tests/test_pose_stability.py",
+    "tests/test_pose_stability_workflow.py",
     "tests/test_cluster_representative_workflow.py",
     "tests/test_cluster_complexes.py",
     "tests/test_ligand_parameters.py::test_graph_digest_covers_order_charge_and_bonds",
