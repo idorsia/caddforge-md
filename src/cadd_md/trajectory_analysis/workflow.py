@@ -24,6 +24,11 @@ from .config import TrajectoryAnalysisConfig
 class TrajectoryAnalysisWorkflow(Workflow):
     tool_name = "trajectory-analysis"
     section = "md"
+    observer_factory = None
+
+    def additional_results(self, records, output, destination):
+        """Publish optional derived metrics and files within the same lifecycle."""
+        return {}, {}
 
     def __init__(self, config: TrajectoryAnalysisConfig) -> None:
         self.config = config
@@ -109,6 +114,8 @@ class TrajectoryAnalysisWorkflow(Workflow):
                     staged_config,
                     staged,
                     output / source.id,
+                    observer_factory=self.observer_factory,
+                    duration_ns=getattr(self.config, "duration_ns", None),
                     budget=self.config.preview_max_bytes // len(self.config.sources),
                     max_plot_points=min(
                         2000, max(2, 20000 // (len(self.config.sources) * 6))
@@ -124,6 +131,7 @@ class TrajectoryAnalysisWorkflow(Workflow):
                 )
                 atomic_write_json(provenance_path, provenance)
                 records.append(record)
+            metrics, paths = self.additional_results(records, output, destination)
             manifest = {
                 "version": 1,
                 "source_job_ids": job.metadata["source_job_ids"],
@@ -154,10 +162,12 @@ class TrajectoryAnalysisWorkflow(Workflow):
                 self.tool_name,
                 JobStatus.COMPLETED,
                 metrics={
+                    **metrics,
                     "sources": len(records),
                     "analyzed_frames": sum(r["frames"] for r in records),
                 },
                 paths={
+                    **paths,
                     "analysis_manifest": destination / "analysis-manifest.json",
                     "analysis_dir": destination,
                 },

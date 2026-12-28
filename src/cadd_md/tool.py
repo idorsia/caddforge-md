@@ -11,6 +11,7 @@ from .grand.workflow import GrandConfig, GrandWorkflow
 from .inducia.workflow import InduciaConfig, InduciaWorkflow
 from .openbpmd.workflow import OpenBPMDConfig, OpenBPMDWorkflow
 from .fix_structure.workflow import FixStructureConfig, FixStructureWorkflow
+from .pose_stability import PoseStabilityConfig, PoseStabilityWorkflow
 from .plain_md.workflow import PlainMDConfig, PlainMDWorkflow
 from .trajectory_analysis import TrajectoryAnalysisConfig, TrajectoryAnalysisWorkflow
 from .minimize import MinimizeConfig, MinimizeWorkflow
@@ -420,4 +421,17 @@ class InduciaTool(ToolPlugin):
                 "best_ligand": "sdf",
             },
         ),
+    )
+
+
+class PoseStabilityTool(TrajectoryAnalysisTool):
+    """Filter docked poses using unbiased plain-MD trajectories."""
+
+    name = "pose-stability"
+    config_cls = PoseStabilityConfig
+    workflow_cls = PoseStabilityWorkflow
+    output_ports = (
+        *TrajectoryAnalysisTool.output_ports,
+        OutputPort("pose_summary", ArtifactKind.FILE, "pose_summary"),
+        OutputPort("pose_table", ArtifactKind.FILE, "pose_table"),
     )

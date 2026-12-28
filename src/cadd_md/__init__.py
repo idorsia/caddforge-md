@@ -5,6 +5,7 @@ from .cluster_representative import ClusterRepresentativeConfig, ClusterRepresen
 from .extract_frames import ExtractFramesConfig, ExtractFramesWorkflow
 from .openbpmd import OpenBPMDConfig, OpenBPMDWorkflow
 from .trajectory_analysis import TrajectoryAnalysisConfig, TrajectoryAnalysisWorkflow
+from .pose_stability import PoseStabilityConfig, PoseStabilityWorkflow
 from .plain_md import PlainMDConfig, PlainMDWorkflow
 from .gamd import GaMDConfig, GaMDWorkflow
 from .tool import (
@@ -13,6 +14,7 @@ from .tool import (
     ExtractFramesTool,
     OpenBPMDTool,
     PlainMDTool,
+    PoseStabilityTool,
     TrajectoryAnalysisTool,
 )
 
@@ -34,6 +36,9 @@ __all__ = [
     "PlainMDConfig",
     "PlainMDWorkflow",
     "PlainMDTool",
+    "PoseStabilityTool",
+    "PoseStabilityConfig",
+    "PoseStabilityWorkflow",
     "TrajectoryAnalysisTool",
     "TrajectoryAnalysisConfig",
     "TrajectoryAnalysisWorkflow",

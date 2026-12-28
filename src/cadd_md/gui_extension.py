@@ -115,7 +115,68 @@ class MDGuiExtension:
                     "md/trajectory-analysis",
                     analysis_draft,
                 ),
+                GuiResultActionSpec(
+                    "pose-stability",
+                    "Filter pose stability",
+                    "md/pose-stability",
+                    analysis_draft,
+                ),
             ),
+        ),
+        GuiToolSpec(
+            "md/pose-stability",
+            "Pose stability",
+            "Filter docked poses by protein-aligned ligand RMSD. Short-run thresholds are exploratory.",
+            "Molecular dynamics",
+            "activity",
+            groups=(
+                GuiFieldGroup(
+                    "Trajectory sources",
+                    ("sources", "reference_path", "ligand_selection"),
+                    step="inputs",
+                ),
+                GuiFieldGroup(
+                    "Pose filter",
+                    (
+                        "duration_ns",
+                        "window_fraction",
+                        "cutoff_angstrom",
+                        "compare_replicas",
+                    ),
+                ),
+                GuiFieldGroup(
+                    "Saved frame range", ("start_frame", "stop_frame", "stride")
+                ),
+                GuiFieldGroup(
+                    "Interactions and quality",
+                    (
+                        "site_radius_angstrom",
+                        "contact_angstrom",
+                        "protein_limit_angstrom",
+                        "protein_slope_limit",
+                        "symmetry_permutations",
+                    ),
+                ),
+                GuiFieldGroup(
+                    "Trajectory analysis",
+                    (
+                        "fit_selection",
+                        "rmsd_selection",
+                        "rmsf_selection",
+                        "reconstruct_pbc",
+                        "preview_selection",
+                        "preview_max_frames",
+                        "preview_max_bytes",
+                    ),
+                    advanced=True,
+                ),
+            ),
+            results=(
+                GuiResultView("metrics"),
+                GuiResultView("timeseries"),
+                GuiResultView("trajectory"),
+            ),
+            analysis_adapter=analysis_view,
         ),
         GuiToolSpec(
             "md/trajectory-analysis",

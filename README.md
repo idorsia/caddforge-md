@@ -18,6 +18,7 @@ and `caddforge-docking>=0.8.0`. Its GUI extra requires `caddforge-gui>=0.7.0`.
 - [`cluster-representative`](#tool-cluster-representative)
 - [`gamd`](#tool-gamd)
 - [`plain-md`](#tool-plain-md)
+- [`pose-stability`](#tool-pose-stability)
 - [`trajectory-analysis`](#tool-trajectory-analysis)
 - [`openbpmd`](#tool-openbpmd)
 - [`grand`](#tool-grand)
@@ -1206,6 +1207,93 @@ Repeat jobs in MD 0.15.0 use core's shared execution graph.
 Slurm submits all children and an explicit all-done finalizer; local execution
 uses one serial, optionally detached coordinator. Parent results are published
 without requiring a status query.
+
+## Tool: `pose-stability`
+
+Choose **Filter pose stability** on a completed Plain MD result to prefill the
+OpenMM topology, trajectories and time mappings. Check the ligand selection before
+submitting. This CPU analysis reads saved trajectories and leaves the simulation
+unchanged. Use unbiased production trajectories. Known biased inputs are refused.
+
+```bash
+caddforge show-config md pose-stability
+caddforge run md pose-stability --config pose.yaml
+```
+
+```yaml
+backend: local
+sources:
+  - id: pose_01
+    topology_path: runs/example/results/output/topology.json
+    trajectory_path: runs/example/results/output/traj.xtc
+    trajectory_format: xtc
+    sampling_semantics: unbiased
+ligand_selection: resname LIG
+duration_ns: 5
+window_fraction: 0.5
+cutoff_angstrom: 2.5
+```
+
+Use the exact source entries from the Plain MD simulation manifest, including
+any restart boundaries and engine-time mappings. DCD requires complete time
+mappings. Select a single whole, bonded ligand residue including its hydrogens.
+The same selection applies to every source. Protein fitting, periodic imaging,
+optional common reference, frame slicing and preview controls follow
+[`trajectory-analysis`](#tool-trajectory-analysis).
+
+For a duration comparison, run the same analysis with `duration_ns` set to 1,
+2, 5 or null (all selected frames). Each segment starts at its first selected
+saved frame. The limit is inclusive and measured from that frame, which may be
+later than production step zero. Check the actual elapsed times in the output.
+The default reference is that first frame, so movement before it cannot be
+detected. Save frames frequently and supply an ordered common reference when
+the original starting pose is needed.
+
+### Decisions and quality checks
+
+The filter averages ligand heavy-atom RMSD after protein backbone alignment over
+the final half of selected elapsed time. Each saved frame in that window has
+equal weight. Values below 2.5 Å give **keep**, otherwise **reject**. The
+fixed descriptive bands change at 1.82, 2.5 and 3.0 Å independently of the
+configured cutoff. The cutoffs come from [Herbst et al., ChemMedChem
+(2026)](https://doi.org/10.1002/cmdc.70567) on 100 ns redocking simulations.
+**Short-run decisions are exploratory.** Stability alone cannot establish
+pose correctness, affinity or activity.
+
+A segment gets **review** if fewer than two frames contribute to either window,
+mean Cα RMSD exceeds 4 Å in the final 20 ns, or its fitted slope reaches
+0.05 Å/ns. For segments shorter than 20 ns the mean uses the whole segment
+and the slope is reported without enforcing its threshold. The study's
+absolute cutoffs are configurable. Check for preparation issues before interpreting
+an unstable protein as evidence against a pose.
+
+### Results
+
+`pose-summary.csv` and `pose-summary.json` contain one decision per source and
+restart segment. Each source has a full `pose-frames.csv` in the analysis directory.
+Distances are in Å, times in ns and slopes in Å/ns. Additional descriptors do
+not change the RMSD decision.
+
+- Internal heavy-atom RMSD uses a ligand-only fit. Center-of-mass displacement
+  includes hydrogens. Site RMSD refits backbone atoms of reference residues
+  within 6 Å of the ligand. An insufficient local fit gives a missing value.
+- Contact retention measures the fraction of reference protein residues still
+  within 4 Å by heavy-atom distance. Fingerprint similarity is the Jaccard index
+  of residue contacts and directional hydrogen-bond features.
+- Geometric hydrogen bonds use explicit N/O donors and N/O acceptor candidates,
+  H–acceptor distance below 2.5 Å and donor–H–acceptor angle above 120°.
+  JSON reports donor/acceptor occupancies by zero-based topology indices.
+  Missing hydrogens or undefined fractions yield missing values.
+- Symmetry RMSD minimizes over the identity and `symmetry_permutations`, each
+  a complete zero-based ordering of the selected heavy atoms in topology order.
+  For example, `[[2, 1, 0]]` swaps equivalent ends of a three-heavy-atom ligand.
+  Verify chemical equivalence yourself. The tool checks elements and heavy-atom
+  connectivity because engine bond orders and stereochemistry can be incomplete.
+- Ligand drift is the linear RMSD slope. Variability is the population standard
+  deviation. Set `compare_replicas: true` only for independent repeats of one
+  pose with matching ligand atom identities and one segment each. At least two
+  non-review decisions are needed for pairwise agreement and between-run RMSD
+  standard deviation.
 
 ## Tool: `trajectory-analysis`
 
