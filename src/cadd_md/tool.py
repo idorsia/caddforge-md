@@ -13,6 +13,7 @@ from .inducia.workflow import InduciaConfig, InduciaWorkflow
 from .openbpmd.workflow import OpenBPMDConfig, OpenBPMDWorkflow
 from .fix_structure.workflow import FixStructureConfig, FixStructureWorkflow
 from .plain_md.workflow import PlainMDConfig, PlainMDWorkflow
+from .stripes.tools import StripesSimilarityTool, StripesTool
 from .trajectory_analysis import TrajectoryAnalysisConfig, TrajectoryAnalysisWorkflow
 from .minimize import MinimizeConfig, MinimizeWorkflow
 from .ligand_parameters import LigandParametersConfig, LigandParametersWorkflow
@@ -491,4 +492,4 @@ if find_spec("caddforge.host") is not None and hasattr(import_module("caddforge.
 
     from .requirements import describe_only
 
-    describe_only(ClusterComplexesTool, LigandParametersTool, GaMDTool, GaMDAnalysisTool, OpenBPMDTool, PlainMDTool, TrajectoryAnalysisTool)
+    describe_only(ClusterComplexesTool, LigandParametersTool, GaMDTool, GaMDAnalysisTool, OpenBPMDTool, PlainMDTool, TrajectoryAnalysisTool, StripesTool, StripesSimilarityTool)

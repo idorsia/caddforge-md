@@ -1,0 +1,21 @@
+version: 1
+name: stripes-reference
+stages:
+  - id: extract
+    tool: md/stripes
+    config:
+      mol_id: compound_001
+      topology_path: data/topology.json
+      trajectory_path: data/traj.xtc
+      ligand_template_sdf: data/ligand.sdf
+    outputs:
+      profiles: stripes
+  - id: compare
+    tool: md/stripes-similarity
+    inputs:
+      profiles: extract.profiles
+    config:
+      mode: reference
+      reference_paths: [data/reference.csv]
+    outputs:
+      scores: similarities

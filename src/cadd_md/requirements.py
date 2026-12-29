@@ -109,6 +109,10 @@ def requirements(name: str) -> Requirements:
         )
         if name == "gamd":
             local += (traj, package("matplotlib"))
+    elif name == "stripes":
+        local = (traj, analysis, chemistry, package("matplotlib", ">=3.10.8"), *math)
+    elif name == "stripes-similarity":
+        local = (package("pandas", ">=2.1"), package("matplotlib", ">=3.10.8"), *math)
     elif name in ("gamd-analysis", "trajectory-analysis"):
         local = (traj, package("matplotlib"), *math)
     elif name == "plain-md":

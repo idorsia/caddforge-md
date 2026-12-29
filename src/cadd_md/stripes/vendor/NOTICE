@@ -1,0 +1,7 @@
+STRIPES by Emanuele Criscuolo, Rıza Özçelik and Francesca Grisoni.
+https://github.com/molML/STRIPES
+Commit 8830cb6696b524d371da555c629a1a2dca5478d6
+MD/similarity_function_hungarian.py is included unchanged under the MIT license
+(see LICENSE). The CADDForge adapter passes a larger max_tokens argument
+for long profiles. Extraction, weighting and controls are CADDForge additions.
+19284e86b2f3855028917698e97f3ff612caaf6b10e32625ad18cb8d87918910  similarity_function_hungarian.py

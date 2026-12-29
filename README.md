@@ -19,6 +19,8 @@ and `caddforge-docking>=0.9.0`. Its GUI extra requires `caddforge-gui>=0.12.0`.
 - [`gamd`](#tool-gamd)
 - [`plain-md`](#tool-plain-md)
 - [`trajectory-analysis`](#tool-trajectory-analysis)
+- [`stripes`](#tool-stripes)
+- [`stripes-similarity`](#tool-stripes-similarity)
 - [`openbpmd`](#tool-openbpmd)
 - [`grand`](#tool-grand)
 - [`inducia`](#tool-inducia)
@@ -1281,6 +1283,143 @@ Repeat jobs in MD 0.16.0 use core's shared execution graph.
 Slurm submits all children and an explicit all-done finalizer; local execution
 uses one serial, optionally detached coordinator. Parent results are published
 without requiring a status query.
+
+## Tool: `stripes`
+
+Extract one bound ligand's atom-by-frame interaction history from a saved trajectory.
+This workflow requires a development build containing the STRIPES entry points.
+The **CADDForge v1** detector implements its own geometric criteria. It exports
+the [molML STRIPES vocabulary](https://github.com/molML/STRIPES#stripes-format).
+The authors distribute their GROMACS extractor separately, so detection parity
+has not been established. Compare trajectories prepared and sampled consistently.
+
+```bash
+caddforge show-config md stripes
+caddforge run md stripes --config extract.yaml
+```
+
+```yaml
+backend: local
+topology_path: data/topology.json
+trajectory_path: data/traj.xtc
+ligand_template_sdf: data/ligand.sdf
+mol_id: compound_001
+ligand_selection: resname LIG
+protein_selection: protein
+start_frame: 0
+stop_frame: null
+stride: 1
+chunk_frames: 100
+reconstruct_pbc: true
+interaction_profile: caddforge-v1
+```
+
+Supply matching topology JSON, PSF or PRMTOP and XTC, DCD or TRR coordinates.
+Use MDTraj selections for complete standard protein residues and one complete
+noncovalent ligand. Include all bonds and explicit H. Use a single connected SDF
+in the simulated protonation state with defined stereochemistry. RDKit adds
+implicit template H before graph matching. The topology supplies positions.
+For ambiguous chemical features, set `ligand_atom_map_path` to a complete JSON
+object mapping zero-based SDF heavy atom indices to zero-based topology indices,
+for example `{"0": 132, "1": 135}` for a two-heavy-atom ligand. Chemically
+equivalent mappings use the first match. Hydrogen indices added to the template
+refer to its explicit-H representation.
+
+Frames use zero-based inclusive start and exclusive stop. The default keeps
+every frame. Copy `segment_start_frames` and `frame_time_segments` from the
+matching simulation manifest entry when available. Each time mapping supplies
+`first_frame`, `stop_frame`, `first_time_ps` and `interval_ps`. Declared
+boundaries and non-increasing times start a new profile, even across skipped
+frames. DCD needs explicit mappings for physical durations. Periodic boxes
+use bonded reconstruction and minimum-image geometry before any fitting.
+Only disable `reconstruct_pbc` for coordinates already in a consistent image.
+
+The detector uses RDKit chemical features and formal charges for ligand sites,
+and standard protein names, states and bonded H for receptor sites. The following
+defaults can be changed under `thresholds`. Distances are in Å and angles in degrees.
+
+| Interaction | Default thresholds |
+| --- | --- |
+| H bond `H(a1)` to `H(a3)` or `H(d1)` to `H(d3)` | First matching donor–acceptor maximum in `hbond_distances: [2.8, 3.2, 3.5]` and corresponding D–H–A minimum in `hbond_angles: [160, 145, 130]`. The letter gives the ligand role. |
+| Hydrophobic `B` and ionic `S(+)` or `S(-)` | `hydrophobic: 4.5` and `salt_bridge: 4.5`. Salt sign gives the ligand charge. |
+| Halogen `X` | Ligand Cl, Br or I within `halogen: 3.5` of an acceptor. Minimum donor–X–acceptor `halogen_angle: 150`. |
+| Aromatic `P(f)`, `P(o)`, `P(t)` | Centroid cutoff `stacking: 5.5`. Acute plane angles ≤30 or ≥60 from `stacking_angles: [30, 60]`. For parallel rings, maximum lateral projection ≤`lateral_offset: 1.5` is face-to-face, otherwise offset. |
+| Cation–π `C(p)`, `C(t)`, `C(e)` | Centroid cutoff `cation_pi: 6`. Angle to the ring normal ≤30, between 30 and 60, or ≥60 from `cation_angles: [30, 60]`. |
+
+The `stripes` output is a CSV with `mol_id,STRIPES` per selected segment.
+Later segments append `__segment_N` to the ID. Each atom history follows
+topology order, including inactive H positions. Separate atoms with semicolons
+and frames with periods. A dash marks absence. Simultaneous labels are unique,
+sorted and bracketed, for example `[BH(a2)]`. Ring events label all ligand
+ring atoms. Protein identities remain in the supporting tables.
+
+- `atoms.csv` maps positions to the trajectory and template. `frames.csv` records source frames and clocks.
+- `interactions.csv.gz` retains individual contacts, partners and geometry.
+- `occupancies.csv` counts each atom, partner and token once per frame. The partner `*` combines residues. `residue_map.csv` counts each residue and token once per frame.
+- `persistence.csv` reports consecutive selected-frame runs. Physical spans measure last minus first observed time, so one frame spans zero ps. Unknown clocks leave spans empty.
+- `interaction_timeline.png` samples at most 1,500 columns. `residue_occupancy.png` shows up to 30 residues. Both summarize all selected segments. CSV statistics remain separate by segment.
+- `stripes_manifest.json` records input and output hashes, settings, software, feature assignments and warnings.
+
+## Tool: `stripes-similarity`
+
+Use `pairwise` for unique pairs within `input_paths`, or `reference` for
+each query against every profile in `reference_paths`. Both accept CSVs
+with unique `mol_id,STRIPES` or MISATO `folder_name,STRIPES`. For paired
+validation use the [authors' PIM1 results format](https://github.com/molML/STRIPES/blob/8830cb6696b524d371da555c629a1a2dca5478d6/MD/PIM1/results_sim.csv).
+Supply a unique query `ligand_idx`, the intended reference `mol_id`, the
+reference string in `stripes` and the query string in `gen stripes`.
+
+```bash
+caddforge run md stripes-similarity --config compare.yaml
+```
+
+```yaml
+backend: local
+mode: paired
+input_paths: [data/results_sim.csv]
+metrics: [original_jaccard, weighted_jaccard]
+size_matched_control: true
+expected_frames: 11
+```
+
+The [original MIT-licensed scorer](https://github.com/molML/STRIPES/blob/8830cb6696b524d371da555c629a1a2dca5478d6/MD/similarity_function_hungarian.py)
+uses sets of unique atom tokens. CADDForge's weighted Jaccard divides the
+sum of minima by the sum of maxima of normalized per-atom token frequencies.
+Both include inactive frames and intact composite tokens. Each independently
+optimizes a Hungarian assignment and multiplies the matched sum by
+`min(atom counts) / max(atom counts)²`. Neither accounts for frame order or
+residue identity. Scores quantify profile similarity and do not predict affinity.
+
+```python
+from cadd_md.stripes import original_similarity, weighted_similarity
+
+a = "H(a1)." * 9 + "-"
+b = "-." * 9 + "H(a1)"
+print(original_similarity(a, b))  # 1.0
+print(weighted_similarity(a, b))  # approximately 0.1111
+```
+
+Paired mode defaults to size-matched controls. Each query is scored against
+all other distinct reference IDs with the intended reference's atom count.
+`controls.csv` reports population SD, mean, intended minus mean, midrank
+percentile (ties within 1e-12), and whether the intended score exceeds the
+mean by more than 1e-12. Missing controls have blank statistics. Omit
+`expected_frames` to accept all query lengths. When present, only matching
+queries enter the controls and aggregate means. All valid intended pairs
+remain in `similarities.csv`. More than one million comparisons including
+controls require `allow_large_comparison: true`.
+
+`diagnostics.csv` records malformed rows, frame-count mismatches and profiles
+above 3,000 atom-frame tokens. Long histories use a raised parser limit and
+keep every selected frame. Conflicting IDs or no valid pairs fail the job.
+Check `summary.json`, `similarity_distributions.png` and `similarity_manifest.json`
+for coverage, distributions and provenance.
+
+Run the [reference pipeline](examples/stripes/pipeline.yaml) with `caddforge pipeline run --config pipeline.yaml`.
+The extraction stage can also bind the `topology` and `trajectory` output
+ports of one `md/plain-md` simulation. Use separate jobs and IDs for replicas.
+The workflows are also available as `StripesConfig`, `StripesWorkflow`,
+`StripesSimilarityConfig` and `StripesSimilarityWorkflow` in `cadd_md.stripes`.
 
 ## Tool: `trajectory-analysis`
 

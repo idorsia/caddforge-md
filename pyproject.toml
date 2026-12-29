@@ -15,6 +15,8 @@ dependencies = [
   "matplotlib>=3.10.8",
   "mdanalysis>=2.9.0",
   "mdtraj>=1.10.3",
+  "numpy>=1.26",
+  "pandas>=2.1",
   "parmed>=4.3.0",
   "rdkit>=2022.9.5",
   "scikit-learn>=1.1.0",
@@ -32,6 +34,8 @@ caddforge-md-check = "cadd_md.engine_probe:main"
 
 [project.entry-points."caddforge.tools"]
 md-openbpmd = "cadd_md.tool:OpenBPMDTool"
+md-stripes = "cadd_md.tool:StripesTool"
+md-stripes-similarity = "cadd_md.tool:StripesSimilarityTool"
 md-trajectory-analysis = "cadd_md.tool:TrajectoryAnalysisTool"
 md-plain-md = "cadd_md.tool:PlainMDTool"
 md-fix-structure = "cadd_md.tool:FixStructureTool"
@@ -75,6 +79,8 @@ allow-direct-references = true
 packages = ["src/cadd_md"]
 
 [tool.hatch.build.targets.wheel.force-include]
+"src/cadd_md/stripes/vendor/LICENSE" = "cadd_md/stripes/vendor/LICENSE"
+"src/cadd_md/stripes/vendor/NOTICE" = "cadd_md/stripes/vendor/NOTICE"
 "THIRD_PARTY_LICENSES/OpenBPMD-MIT.txt" = "cadd_md/THIRD_PARTY_LICENSES/OpenBPMD-MIT.txt"
 "src/cadd_md/openbpmd/vendor/NOTICE" = "cadd_md/openbpmd/vendor/NOTICE"
 "src/cadd_md/gamd/vendor/LICENSE" = "cadd_md/gamd/vendor/LICENSE"
