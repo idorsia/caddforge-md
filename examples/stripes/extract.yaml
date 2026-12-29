@@ -1,0 +1,13 @@
+backend: local
+topology_path: data/topology.json
+trajectory_path: data/traj.xtc
+ligand_template_sdf: data/ligand.sdf
+mol_id: compound_001
+ligand_selection: resname LIG
+protein_selection: protein
+start_frame: 0
+stop_frame: null
+stride: 1
+chunk_frames: 100
+reconstruct_pbc: true
+interaction_profile: caddforge-v1

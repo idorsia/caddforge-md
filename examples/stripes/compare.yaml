@@ -1,0 +1,6 @@
+backend: local
+mode: paired
+input_paths: [data/results_sim.csv]
+metrics: [original_jaccard, weighted_jaccard]
+size_matched_control: true
+expected_frames: 11
