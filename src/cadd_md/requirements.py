@@ -110,7 +110,8 @@ def requirements(name: str) -> Requirements:
         if name == "gamd":
             local += (traj, package("matplotlib"))
     elif name in ("gamd-analysis", "trajectory-analysis"):
-        local = (traj, package("matplotlib"), *math)
+        planning=(analysis,traj) if name=="trajectory-analysis" else ()
+        local = (traj, package("matplotlib"), *math,*((analysis,) if name=="trajectory-analysis" else ()))
     elif name == "plain-md":
         local = (engine, *openff, traj)
     elif name in ("grand", "openbpmd", "inducia"):

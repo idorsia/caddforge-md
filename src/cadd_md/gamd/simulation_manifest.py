@@ -31,6 +31,8 @@ def replica_manifest(work: Path, job, record: dict) -> Path:
             "trajectory_format", Path(record["trajectory"]).suffix[1:]
         ),
         "sampling_semantics": "biased",
+        "first_step":record["production_start_step"]+interval_steps,
+        "interval_steps":interval_steps,
         "frame_time_segments": [
             {
                 "first_frame": 0,

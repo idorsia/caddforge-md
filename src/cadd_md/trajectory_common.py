@@ -135,6 +135,9 @@ def load_selected_trajectory(topology_path: Path | Any, trajectory_path: Path, s
         raise RuntimeError("trajectory tools require mdtraj in the runtime environment.") from exc
 
     topology = str(topology_path) if isinstance(topology_path, (str, Path)) else topology_path
+    if isinstance(topology,str) and topology.endswith(".json"):
+        from .trajectory_metadata import load_topology
+        topology=load_topology(Path(topology))
     trajectory = md.load(str(trajectory_path), top=topology)
     from .frame_clock import restore_time
     restore_time(trajectory, trajectory_path)

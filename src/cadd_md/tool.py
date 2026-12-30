@@ -491,4 +491,13 @@ if find_spec("caddforge.host") is not None and hasattr(import_module("caddforge.
 
     from .requirements import describe_only
 
-    describe_only(ClusterComplexesTool, LigandParametersTool, GaMDTool, GaMDAnalysisTool, OpenBPMDTool, PlainMDTool, TrajectoryAnalysisTool)
+    describe_only(ClusterComplexesTool, LigandParametersTool)
+    from .host_profiles import configure as simulations
+    from .host_structures import review
+    from .host_results import publish
+    simulations(GaMDTool, GaMDAnalysisTool, OpenBPMDTool, PlainMDTool, TrajectoryAnalysisTool)
+    from .host_profiles import configure_cofactors
+    configure_cofactors(MinimizeTool)
+    for _tool in (MinimizeTool,FixStructureTool,CenterAndAlignTool,ExtractFramesTool,ClusterRepresentativeTool,GrandTool,InduciaTool):
+        _tool.review_host_inputs=staticmethod(review)
+        _tool.publish_host_results=staticmethod(publish)

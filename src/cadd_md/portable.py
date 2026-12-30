@@ -21,7 +21,9 @@ from caddforge.host import (
 def inspect(name: str, value: Path, index: int, settings: dict[str, Any]) -> Item:
     """Verify structural cardinality and bind dimensions without loading whole trajectories."""
     fmt = value.suffix.lower()[1:]
-    if name in {"structure", "topology"}:
+    if name=="topology" and fmt not in {"pdb","prmtop","parm7","prm7","json"}:
+        raise ValueError("Expected a single PDB, Amber or explicit topology")
+    if name=="structure" or name=="topology" and fmt=="pdb":
         if fmt != "pdb":
             raise ValueError("Expected a single PDB")
         with value.open() as stream:
@@ -42,7 +44,11 @@ def inspect(name: str, value: Path, index: int, settings: dict[str, Any]) -> Ite
     import MDAnalysis as mda
 
     if name == "topology":
-        count = mda.Universe(str(value), format="PDB").atoms.n_atoms
+        if fmt=="pdb":
+            count=mda.Universe(str(value),format="PDB").atoms.n_atoms
+        else:
+            from .trajectory_metadata import load_topology
+            count=load_topology(value).n_atoms
     else:
         if fmt not in ("dcd", "xtc"):
             raise ValueError("Expected XTC or CHARMM DCD")
@@ -77,7 +83,7 @@ def output(
         "file",
         key,
         required=not optional,
-        semantics=OutputSemantics(role, fmt, representation, **kwargs),
+        semantics=OutputSemantics(role, fmt, representation, reusable=kwargs.pop("reusable",key in {"output_trajectory","output_structure"}), **kwargs),
     )
 
 

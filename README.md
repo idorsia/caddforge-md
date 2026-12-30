@@ -2431,3 +2431,13 @@ membership, pocket and representative tables. Complete linkage requires each
 pair to satisfy the available enabled criteria. A pair with no comparable
 enabled metric stays separate, including a side-chain-only comparison in a
 glycine pocket. Thresholds need application-specific validation.
+
+### Host molecular handoffs (unreleased)
+
+Use the paired Core candidate for producer review and grouped files. Select
+an issued topology and trajectory from the same attempt and replica. In
+`md/trajectory-analysis` pass ordered handle arrays named `topologies` and
+`sources`. For GaMD reanalysis use an issued `replicas_manifest`. Coordinate
+files alone cannot prove atom order. Use the accompanying frame and atom
+maps when taking a selection back to its source. See the Host guide for
+supported preparation routes and simulation evidence limits.

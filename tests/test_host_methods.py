@@ -70,6 +70,11 @@ def test_conditional_setup(client, name, tmp_path):
             settings=settings,
         )
 
+    if name=="grand" and "producer-review.v1" in client.call("hello",protocol=[1,0])["capabilities"]:
+        assert "error" in validate(inputs,settings)  # no LIG in this receptor
+        from test_ligand_binding import case
+        template,_,_=case(tmp_path)
+        inputs=dict(complex=upload(client,tmp_path/"complex.pdb"),ligand_template=upload(client,template))
     assert validate(inputs, settings)["result"]["valid"]
     assert "error" in validate(bad, settings)
     if name == "inducia":

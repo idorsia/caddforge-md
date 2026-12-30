@@ -21,6 +21,7 @@ def test_all_profiles(client):
         if tool["id"].startswith("md/")
     }
     assert len(tools) == 14
+    grouped = "grouped-files.v1" in client.call("hello", protocol=[1, 0])["capabilities"]
     for name, tool in tools.items():
         requirements = Requirements.model_validate(tool["spec"]["requirements"])
         assert requirements.planning is not None and requirements.local
@@ -28,13 +29,10 @@ def test_all_profiles(client):
         if name in {
             "md/cluster-complexes",
             "md/ligand-parameters",
-            "md/gamd",
-            "md/gamd-analysis",
-            "md/openbpmd",
-            "md/plain-md",
-            "md/trajectory-analysis",
         }:
             assert tool["blockers"]["execution"]
+        elif grouped:
+            assert not tool["blockers"]["execution"], name
     for name in ["fix-structure", "minimize", "gamd"]:
         checks = tools["md/" + name]["spec"]["requirements"]["local"]
         assert any(c["name"] == "openmm" and c["extra"] == name for c in checks)
