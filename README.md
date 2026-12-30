@@ -1,14 +1,14 @@
 # CADDForge MD Plugin
 
 Install this plugin with `python -m pip install caddforge-md`. It depends directly
-on `caddforge-core>=0.27.0`; Python imports and CLI commands still use `caddforge`.
+on `caddforge-core>=0.28.0`; Python imports and CLI commands still use `caddforge`.
 For the complete public toolbox, including user-facing extras, install
 `python -m pip install caddforge`. When migrating an existing environment, uninstall
 the former `caddforge` core distribution before installing renamed core and updated plugins.
 
 `caddforge-md` provides molecular dynamics workflows as plugins for CADDForge.
 
-MD 0.16.0 requires `caddforge-core>=0.27.0`, `caddforge-descriptors>=0.15.0`
+MD 0.17.0 requires `caddforge-core>=0.28.0`, `caddforge-descriptors>=0.15.0`
 and `caddforge-docking>=0.9.0`. Its GUI extra requires `caddforge-gui>=0.12.0`.
 
 ## Implemented Tools
@@ -395,7 +395,7 @@ Required missing, malformed or mismatched records fail preparation and retain re
 evidence. Publication verifies the persistent copies before exposing result paths.
 Standalone repairs without recognized protein do not fabricate protein records;
 automatic MD preparation still requires the pair and reports why it is unavailable.
-These artifact-contract checks are included in MD 0.16.0.
+These artifact-contract checks are included in MD 0.17.0.
 
 Checkpoint or prebuilt Amber starts, existing chemistry records/mappings and conflicting
 hydrogen/custom-script settings disable automatic repair with an explanation. No
@@ -1024,7 +1024,7 @@ caddforge run md gamd --config examples/gamd/complex.yaml
 Install the `gamd` extra plus AmberTools. `production_ns` is required;
 `repeats` and `seed` control independent runs. See the [protocol, examples,
 restart contract and scientific qualification limits](examples/gamd/README.md).
-GaMD is included in MD 0.16.0 and bundle 0.30.0 with core 0.27.0.
+GaMD is included in MD 0.17.0 and bundle 0.31.0 with core 0.28.0.
 Implementation tests do not establish target-system convergence or quantitative
 free-energy accuracy.
 
@@ -1032,7 +1032,7 @@ free-energy accuracy.
 ### GaMD workbench setup, monitoring and analysis
 
 The workbench exposes **GaMD** (`md/gamd`) and the independent **GaMD analysis**
-(`md/gamd-analysis`) tool. Use core 0.27.0, MD 0.16.0 and GUI 0.12.0 in matching
+(`md/gamd-analysis`) tool. Use core 0.28.0, MD 0.17.0 and GUI 0.12.0 in matching
 controller and worker installations. Existing CLI/Python
 `md/gamd` configurations, including `mode: analyze`, remain supported.
 
@@ -1277,7 +1277,7 @@ For each run, artifacts are written under `runs/<date>/<job-id>/`:
     `output_dir` as pipeline-ready result paths
 - `stdout.log` / `stderr.log`: command and runtime logs
 
-Repeat jobs in MD 0.16.0 use core's shared execution graph.
+Repeat jobs in MD 0.17.0 use core's shared execution graph.
 Slurm submits all children and an explicit all-done finalizer; local execution
 uses one serial, optionally detached coordinator. Parent results are published
 without requiring a status query.
@@ -2421,7 +2421,7 @@ manifest with the trajectory. A continuous indexing clock cannot establish
 physical continuity across replica boundaries.
 Reverse slices retain original frame order and times in the manifest. Their DCD files use zero spacing because the format requires a forward clock.
 
-## Clustering complexes (`md/cluster-complexes`, unreleased)
+## Clustering complexes (`md/cluster-complexes`)
 
 Run `caddforge show-config md cluster-complexes` to review the criteria and
 supply pose manifests with `pose_id`, `pose_file`, one-based
@@ -2432,7 +2432,7 @@ pair to satisfy the available enabled criteria. A pair with no comparable
 enabled metric stays separate, including a side-chain-only comparison in a
 glycine pocket. Thresholds need application-specific validation.
 
-### Host molecular handoffs (unreleased)
+### Host molecular handoffs
 
 Use the paired Core candidate for producer review and grouped files. Select
 an issued topology and trajectory from the same attempt and replica. In
