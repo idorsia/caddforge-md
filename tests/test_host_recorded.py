@@ -12,7 +12,15 @@ from caddforge.host.conformance import check_descriptor
 from test_host_structures import client
 
 
-def replay(client, name, directory, paths, metrics=None, status=JobStatus.COMPLETED):
+def replay(
+    client,
+    name,
+    directory,
+    paths,
+    metrics=None,
+    status=JobStatus.COMPLETED,
+    binding=None,
+):
     root = Path(client.env["CADDFORGE_HOST_ROOT"])
     descriptor = check_descriptor(client, "md/" + name)
     identifier = uuid4().hex
@@ -29,8 +37,8 @@ def replay(client, name, directory, paths, metrics=None, status=JobStatus.COMPLE
         metadata=dict(
             host_review=identifier,
             section="md",
-            host_input_sha256={},
-            host_preparation={},
+            host_input_sha256={"ligand_template": ["c" * 64]} if binding else {},
+            host_preparation={"binding": binding or {}},
             host_outputs=[port["result_path_key"] for port in descriptor["outputs"]],
             host_projection=True,
         ),
@@ -114,7 +122,14 @@ def test_pocket(client, directory, name, fault):
         if name == "grand"
         else dict(best_complex=pdb, best_pocket_manifest=source, best_ligand=ligand)
     )
-    files = replay(client, name, directory, paths, {"best_pose_id": "pose-3"})
+    files = replay(
+        client,
+        name,
+        directory,
+        paths,
+        {"best_pose_id": "pose-3"},
+        binding=dict(template_sha256="c" * 64, resolved_ligand_sha256="b" * 64),
+    )
     data = json.loads(
         base64.b64decode(
             client.call("download", handle=files["pocket_identity"]["handle"])["data"]
@@ -122,6 +137,22 @@ def test_pocket(client, directory, name, fault):
     )
     assert data["status"] == ("verified" if fault == "none" else "partial")
     assert data["selection"]["structure"]["source_frame"] == 7
+    if name == "grand" and fault == "none":
+        changed = replay(
+            client,
+            name,
+            directory,
+            paths,
+            binding=dict(template_sha256="c" * 64, resolved_ligand_sha256="a" * 64),
+        )
+        evidence = json.loads(
+            base64.b64decode(
+                client.call("download", handle=changed["pocket_identity"]["handle"])[
+                    "data"
+                ]
+            )
+        )
+        assert evidence["status"] == "partial"
 
 
 @pytest.mark.parametrize("name", ["plain-md", "gamd"])

@@ -70,11 +70,19 @@ def test_conditional_setup(client, name, tmp_path):
             settings=settings,
         )
 
-    if name=="grand" and "producer-review.v1" in client.call("hello",protocol=[1,0])["capabilities"]:
-        assert "error" in validate(inputs,settings)  # no LIG in this receptor
+    if (
+        name == "grand"
+        and "producer-review.v1"
+        in client.call("hello", protocol=[1, 0])["capabilities"]
+    ):
+        assert "error" in validate(inputs, settings)  # no LIG in this receptor
         from test_ligand_binding import case
-        template,_,_=case(tmp_path)
-        inputs=dict(complex=upload(client,tmp_path/"complex.pdb"),ligand_template=upload(client,template))
+
+        template, _, _ = case(tmp_path)
+        inputs = dict(
+            complex=upload(client, tmp_path / "complex.pdb"),
+            ligand_template=upload(client, template),
+        )
     assert validate(inputs, settings)["result"]["valid"]
     assert "error" in validate(bad, settings)
     if name == "inducia":
@@ -185,3 +193,36 @@ def test_xtc_time_collapse(tmp_path):
         write_selected_xtc(
             tmp_path / "collapsed.xtc", trajectory, [500000001, 500000002]
         )
+
+
+def test_inducia_disjoint_search(client, tmp_path):
+    from rdkit import Chem
+
+    if (
+        "producer-review.v1"
+        not in client.call("hello", protocol=[1, 0])["capabilities"]
+    ):
+        pytest.skip("Requires producer review")
+    tool = check_descriptor(client, "md/inducia")
+    pdb, _ = sample(tmp_path, "xtc")
+    sdf = _write_sdf(tmp_path / "query.sdf")
+    mol = Chem.SDMolSupplier(str(sdf), removeHs=False)[0]
+    conformer = mol.GetConformer()
+    for index, point in enumerate(conformer.GetPositions()):
+        conformer.SetAtomPosition(index, point + 900)
+    far = tmp_path / "far.sdf"
+    with Chem.SDWriter(str(far)) as writer:
+        writer.write(mol)
+    base = dict(receptor=upload(client, pdb), query_ligand=upload(client, sdf))
+    for inputs, settings in [
+        (base, dict(mode="auto", box_center=[900] * 3, box_size=[10] * 3)),
+        (dict(base, template_ligand=upload(client, far)), dict(mode="template")),
+    ]:
+        response = client.request(
+            "validate",
+            tool=tool["id"],
+            descriptor=tool["descriptor_fingerprint"],
+            inputs=inputs,
+            settings=settings,
+        )
+        assert response["error"] == "incompatible_preparation"

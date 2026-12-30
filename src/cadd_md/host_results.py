@@ -222,8 +222,19 @@ def publish(job: Job, result: Result) -> None:
         manifest = (
             json.loads(Path(result.paths[key]).read_text()) if key in files else {}
         )
+        binding = job.metadata["host_preparation"].get("binding", {})
+        template = manifest.get("ligand_template_sha256")
         verified = (
-            len(files) == 3
+            (
+                not grand
+                or (
+                    template
+                    and template == binding.get("resolved_ligand_sha256")
+                    and [binding.get("template_sha256")]
+                    == job.metadata["host_input_sha256"].get("ligand_template")
+                )
+            )
+            and len(files) == 3
             and manifest.get("complex_sha256") == files[pocket]
             and (grand or result.metrics.get("best_pose_id") not in (None, "", "NA"))
             and _matched_ligand(

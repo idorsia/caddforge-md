@@ -71,7 +71,11 @@ def review(config: Any, evidence: dict[str, Any]) -> dict[str, Any]:
 
         from .structure_contract import read_pdb
 
+        import numpy as np
+
         receptor = read_pdb(config.receptor_pdb_path)
+        xyz = np.asarray([atom.xyz for atom in receptor.atoms])
+        center, size = config.box_center, config.box_size
         for path in (
             config.query_ligand_sdf_path,
             config.template_ligand_sdf_path,
@@ -84,12 +88,36 @@ def review(config: Any, evidence: dict[str, Any]) -> dict[str, Any]:
                     and not mol.GetConformer().Is3D()
                 ):
                     raise ValueError("Use a positioned template")
+                positions = mol.GetConformer().GetPositions()
+                if not np.isfinite(positions).all():
+                    raise ValueError("Nonfinite ligand coordinates")
+                if path in (
+                    config.template_ligand_sdf_path,
+                    config.autobox_ligand_path,
+                ):
+                    low = positions.min(axis=0) - config.gnina.autobox_add
+                    high = positions.max(axis=0) + config.gnina.autobox_add
+                    center = ((high + low) / 2).tolist()
+                    size = (high - low).tolist()
+        half = np.asarray(size) / 2
+        # Include the hydration sphere so a surface pocket can extend outside the receptor.
+        reach = half + config.grand.sphere_radius_angstrom
+        if (
+            not np.isfinite(reach).all()
+            or np.any(np.asarray(center) + reach < xyz.min(axis=0))
+            or np.any(np.asarray(center) - reach > xyz.max(axis=0))
+        ):
+            raise ValueError("Search region is disjoint from the receptor frame")
         return dict(
             frame="receptor",
             unit="angstrom",
             receptor=receptor.source_sha256,
-            center=config.box_center,
-            size=config.box_size,
+            center=center,
+            size=size,
+            receptor_bounds=[xyz.min(axis=0).tolist(), xyz.max(axis=0).tolist()],
+            autobox_padding=config.gnina.autobox_add
+            if config.box_size is None
+            else None,
             mode=config.mode,
             radius=config.grand.sphere_radius_angstrom,
         )
