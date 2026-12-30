@@ -287,12 +287,13 @@ def test_stability_summary(client, directory):
         dict(frame_slice=dict(start=0, step=2), extract_selection="all"),
         "score-extract",
     )
-    times = json.loads(
+    selected = json.loads(
         base64.b64decode(
             client.call("download", handle=extracted["selection"]["handle"])["data"]
         )
-    )["time_ps"]
-    assert times == pytest.approx([0.4, 1.2])
+    )
+    assert selected["steps"] == [100, 300]
+    assert selected["time_ps"] == pytest.approx([0.4, 1.2])
     from cadd_md.host_results import _openbpmd
 
     result = Result("example", "openbpmd", JobStatus.COMPLETED, paths=paths)

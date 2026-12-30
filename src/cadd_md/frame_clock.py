@@ -236,7 +236,7 @@ def converted_clock(reader: Any) -> dict[str, float | int]:
     return dict(dt=dt, istart=ratio.numerator, nsavc=ratio.denominator)
 
 
-def selected_steps(path: Path, selected: Any) -> list[int]:
+def selected_steps(path: Path, selected: Any, member: dict[str, Any] | None = None) -> list[int]:
     """Require an unambiguous clock for portable results carrying physical times."""
     import MDAnalysis as mda
     import numpy as np
@@ -247,6 +247,9 @@ def selected_steps(path: Path, selected: Any) -> list[int]:
         )
     if not np.isfinite(selected.trajectory.xyz).all():
         raise ValueError("Nonfinite coordinates in selected frames")
+    if member and ("step_map" in member or "interval_steps" in member):
+        from .host_lineage import issued_step
+        return [issued_step(member,i) for i in selected.original_indices]
     with mda.coordinates.core.reader(str(path)) as reader:
         if path.suffix.lower() == ".dcd":
             clock = dcd_clock(reader)

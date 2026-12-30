@@ -206,7 +206,8 @@ class ClusterRepresentativeWorkflow(TrajectoryWorkflowMixin, Workflow):
             report_stage("cluster_frames", summary="Cluster frames")
             self._portable = "host_review" in job.metadata
             source = job.metadata.get("host_sources", {}).get("trajectory", [None])[0] or {}
-            self._clock = source.get("member", {}).get("frame_time_segments", [])
+            self._member = source.get("member", {})
+            self._clock = self._member.get("frame_time_segments", [])
             process_payload = self._process_clustering(output_work_dir)
             if output_work_dir != output_dir:
                 if output_dir.exists():
@@ -315,7 +316,7 @@ class ClusterRepresentativeWorkflow(TrajectoryWorkflowMixin, Workflow):
         trajectory = selected.trajectory
         if getattr(self, "_portable", False):
             from cadd_md.frame_clock import selected_steps
-            steps = selected_steps(self.config.trajectory_path, selected)
+            steps = selected_steps(self.config.trajectory_path, selected, getattr(self, "_member", {}))
         cluster_selection = self._cluster_selection()
         cluster_indices = trajectory.topology.select(cluster_selection)
         if len(cluster_indices) == 0:
