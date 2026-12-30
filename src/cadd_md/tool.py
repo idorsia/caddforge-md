@@ -504,6 +504,11 @@ if find_spec("caddforge.host") is not None and hasattr(import_module("caddforge.
             _tool.host_output_ports = tuple(p for p in _tool.host_output_ports if p.name != "pocket_identity")
             continue
         from caddforge.host import Capabilities
-        _tool.host_spec = _tool.host_spec.model_copy(update={"setup": Capabilities(required=("producer-review.v1",), optional=("workbench.v1",))})
+        # The standalone Workbench fixes cofactors to an empty list. The Host
+        # binds them through paired files and the native preparation validator.
+        _optional = () if _tool is MinimizeTool else ("workbench.v1",)
+        _tool.host_spec = _tool.host_spec.model_copy(update={
+            "setup": Capabilities(required=("producer-review.v1",), optional=_optional)
+        })
         _tool.review_host_inputs=staticmethod(review)
         _tool.publish_host_results=staticmethod(publish)

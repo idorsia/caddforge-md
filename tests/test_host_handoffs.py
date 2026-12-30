@@ -93,7 +93,7 @@ def test_issued_source(client, tmp_path, fmt, times):
     assert max(float(r["rmsd_angstrom"]) for r in rows) < 0.01
 
 
-def test_mapped_cofactor(tmp_path):
+def test_mapped_cofactor(tmp_path, client):
     from rdkit import Chem
     from test_openbpmd_ligand_contract import generated_ligand
     from test_openbpmd_real_preparation import generated_input
@@ -146,6 +146,24 @@ def test_mapped_cofactor(tmp_path):
         )
 
     assert any(v["role"] == "cofactor" for v in validate()["components"].values())
+    if "producer-review.v1" in client.call("hello", protocol=[1, 0])["capabilities"]:
+        tool = check_descriptor(client, "md/minimize")
+        inputs = dict(
+            complex=upload(client, source),
+            ligand=upload(client, ligand),
+            cofactor_maps=upload(client, mapping),
+            cofactor_templates=upload(client, template),
+        )
+        reviewed = client.call(
+            "validate",
+            tool=tool["id"],
+            descriptor=tool["descriptor_fingerprint"],
+            inputs=inputs,
+        )
+        assert any(
+            v["role"] == "cofactor"
+            for v in reviewed["diagnostics"]["components"].values()
+        )
     pairs[-1]["template_atom_index"] = 12345
     with pytest.raises(ValueError):
         validate()
