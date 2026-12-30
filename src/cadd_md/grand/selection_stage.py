@@ -350,6 +350,13 @@ def run_selection_stage(
                     "template_sha256": (topology_record.resolved_ligand_sha256 if resolved_reference else topology_record.ligand_template_sha256)}
                    if topology_record is not None and topology_record.ligand_atom_mapping else {}),
             )
+            if pocket_manifest_path and topology_record and topology_record.ligand_atom_mapping:
+                manifest = PocketManifest.model_validate_json(pocket_manifest_path.read_text())
+                write_record(pocket_manifest_path, manifest.model_copy(update={
+                    "ligand_sha256": sha256_file(ligand_sdf),
+                    "ligand_template_sha256": sha256_file(export_template),
+                    "ligand_atom_mapping": topology_record.ligand_atom_mapping,
+                }))
             representative_ligand = ligand_sdf
         except Exception as exc:  # noqa: BLE001 - non-strict per Requirement 4.4
             ligand_export_error = str(exc)

@@ -25,6 +25,32 @@ def review(config: Any, evidence: dict[str, Any]) -> dict[str, Any]:
             forcefields=config.forcefields,
             protonation=config.protonation_policy,
         )
+    if "source" in evidence:
+        from .gamd.gui import source_entries
+
+        records = source_entries(config.source_result_path)
+        selected = config.replica_indices
+        indices = [int(r["replica_index"]) for r in records]
+        if (
+            not indices
+            or len(indices) != len(set(indices))
+            or not set(selected or []).issubset(indices)
+        ):
+            raise ValueError("Unknown or duplicate replica")
+        chosen = [
+            r
+            for r in records
+            if selected is None or int(r["replica_index"]) in selected
+        ]
+        if any(
+            r["status"].upper() != "COMPLETED" or not r.get("simulation_record")
+            for r in chosen
+        ):
+            raise ValueError("Explicitly select completed replicas")
+        return dict(
+            replicas=[int(r["replica_index"]) for r in chosen],
+            jobs=[r["job_id"] for r in chosen],
+        )
     if "sources" in evidence:
         return dict(
             sources=[
@@ -67,6 +93,58 @@ def review(config: Any, evidence: dict[str, Any]) -> dict[str, Any]:
             mode=config.mode,
             radius=config.grand.sphere_radius_angstrom,
         )
+    if hasattr(config, "system_pdb_path"):
+        from .structure_contract import read_pdb
+        from .plain_md.workflow import PlainMDWorkflow
+
+        structure = read_pdb(config.system_pdb_path)
+        PlainMDWorkflow(config)._protein_chemistry()
+        return dict(
+            system=structure.source_sha256,
+            atoms=len(structure.atoms),
+            preparation=config.system_preparation_mode,
+            unit="angstrom",
+        )
+    if hasattr(config, "input_system_kind"):
+        from .structure_contract import read_pdb
+        from .openbpmd.input_policy import validate_system_input
+        from .ligand_chemistry import validate_ligand
+
+        structure = read_pdb(config.complex_pdb_path or config.protein_pdb_path)
+        validate_system_input(
+            structure,
+            kind=config.input_system_kind,
+            manifest_path=config.structure_manifest_path,
+            ligand_resname=config.lig_resname,
+            require_ligand=config.complex_pdb_path is not None,
+        )
+        with TemporaryDirectory() as tmp:
+            _, ligand = validate_ligand(
+                config.ligand_path,
+                asserted_charge=config.ligand_net_charge,
+                complex_structure=structure if config.complex_pdb_path else None,
+                ligand_resname=config.lig_resname,
+                report_path=Path(tmp) / "ligand.json",
+            )
+        return dict(
+            system=structure.source_sha256,
+            ligand=ligand.model_dump(mode="json"),
+            unit="angstrom",
+        )
+    if hasattr(config, "boost_type"):
+        from .gamd.preparation import _inputs, prepare_system
+
+        with TemporaryDirectory() as tmp:
+            inputs, _ = _inputs(config, Path(tmp))
+            if config.amber_topology_path:
+                prepare_system(config, Path(tmp) / "prepared", config.seed or 1)
+            return dict(
+                system=inputs.structure.source_sha256,
+                components={str(k): v for k, v in inputs.kinds.items()},
+                preparation="supplied Amber"
+                if config.amber_topology_path
+                else "ff19SB/OPC/GAFF2",
+            )
     if hasattr(config, "cofactors"):
         from .minimize.inputs import read_inputs
 

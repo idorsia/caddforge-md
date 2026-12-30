@@ -138,7 +138,7 @@ def configure(*tools: type) -> None:
         tool.host_spec = HostSpec(
             editable=tuple(SETTINGS[name].split()),
             requirements=requirements(name),
-            setup=Capabilities(required=("grouped-files.v1",)),
+            setup=Capabilities(required=("grouped-files.v1", "producer-review.v1")),
             execution=Capabilities(),
             results=Capabilities(),
             retained_inputs={
@@ -246,6 +246,17 @@ def configure(*tools: type) -> None:
                     if name == "openbpmd"
                     else ()
                 ),
+            )
+
+            keys = {
+                "topology": "host_topology",
+                "trajectory": "host_trajectory",
+                "simulation_manifest": "host_simulation",
+                "results_json": "host_stability",
+            }
+            tool.host_output_ports = tuple(
+                replace(port, result_path_key=keys.get(port.name, port.result_path_key))
+                for port in tool.host_output_ports
             )
 
 

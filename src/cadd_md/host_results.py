@@ -16,6 +16,9 @@ def _openbpmd(result: Result, root: Path) -> list[dict[str, Any]]:
 
     runtime = json.loads(Path(result.paths["runtime_summary"]).read_text())
     summary = json.loads(Path(result.paths["results_json"]).read_text())
+    target = root / "host-stability.json"
+    copy_verified(Path(result.paths["results_json"]), target)
+    result.paths["host_stability"] = target
     topology = Path(result.paths["preparation_dir"]) / "solvated.prm7"
     if file_sha256(topology) != runtime["input_sha256"]["parameters"]:
         raise ValueError("Unverified OpenBPMD topology")
@@ -89,15 +92,60 @@ def simulations(job: Job, result: Result, root: Path) -> None:
                 raise ValueError("Unowned or unavailable trajectory member")
             key = f"{name}.{i}"
             result.paths[key] = path
-            members[key] = {**fields, "port": name, "sha256": file_sha256(path)}
-    for key in ("topology", "trajectory"):
-        result.paths.pop(key, None)
+            members[key] = {
+                **fields,
+                "port": "host_" + name if name != "scores" else name,
+                "sha256": file_sha256(path),
+            }
     result.extra["host_members"] = members
     target = root / "host-simulation.json"
     atomic_write_json(
         target, dict(version=1, job=job.id, status=result.status.value, members=members)
     )
-    result.paths["simulation_manifest"] = target
+    result.paths["host_simulation"] = target
+
+
+def _matched_ligand(manifest: dict[str, Any], pocket: Path, ligand: Path) -> bool:
+    """Require a complete source-to-SDF bijection in the recorded pocket view."""
+    from math import dist
+    from rdkit import Chem
+    from .grand.pocket import PocketManifest
+    from .openbpmd.input_policy import _validate_export_mapping
+    from .structure_contract import read_pdb
+
+    try:
+        data = PocketManifest.model_validate(manifest)
+        mapping = data.ligand_atom_mapping or {}
+        if not data.ligand_template_sha256 or data.ligand_sha256 != file_sha256(ligand):
+            return False
+        structure = read_pdb(pocket)
+        _validate_export_mapping(structure, data.structure)
+        atoms = {atom.serial: atom for atom in structure.atoms}
+        (mol,) = Chem.SDMolSupplier(str(ligand), removeHs=False)
+        if (
+            mol is None
+            or not mol.GetConformer().Is3D()
+            or data.structure.source_frame is None
+        ):
+            return False
+        if (
+            set(mapping) != set(data.selection.ligand_atom_indices)
+            or len(mapping) != mol.GetNumAtoms()
+            or set(mapping.values()) != set(range(mol.GetNumAtoms()))
+        ):
+            return False
+        for index, target in mapping.items():
+            atom = atoms[data.structure.export_atoms[index]]
+            if (
+                atom.identity.element.lower()
+                != mol.GetAtomWithIdx(target).GetSymbol().lower()
+                or not dist(atom.xyz, tuple(mol.GetConformer().GetAtomPosition(target)))
+                <= 0.002
+            ):
+                return False
+        return True
+    except (ValueError, KeyError, RuntimeError, OSError):
+        return False
 
 
 def publish(job: Job, result: Result) -> None:
@@ -113,7 +161,47 @@ def publish(job: Job, result: Result) -> None:
         path = root / "analysis.zip"
         with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
             for table in sorted(directory.glob("*/*.csv")):
-                archive.write(table, str(table.relative_to(directory)))
+                import csv
+                from io import TextIOWrapper
+                from .host_lineage import original
+
+                entries = [
+                    (p or {}).get("member", {}) for p in sources.get("sources", [])
+                ]
+                info = next(
+                    (
+                        v
+                        for i, v in enumerate(entries)
+                        if v.get("replica", f"source_{i}") == table.parent.name
+                    ),
+                    {},
+                )
+                with (
+                    table.open(newline="") as source,
+                    archive.open(str(table.relative_to(directory)), "w") as raw,
+                    TextIOWrapper(raw, newline="") as target,
+                ):
+                    reader = csv.DictReader(source)
+                    fields = reader.fieldnames or []
+                    with_frame = "source_frame" in fields
+                    with_atom = "atom_index" in fields
+                    writer = csv.DictWriter(
+                        target,
+                        fields
+                        + (["original_frame"] if with_frame else [])
+                        + (["original_atom"] if with_atom else []),
+                    )
+                    writer.writeheader()
+                    for row in reader:
+                        if with_frame:
+                            row["original_frame"] = original(
+                                info, "source_frame_map", int(row["source_frame"])
+                            )
+                        if with_atom:
+                            row["original_atom"] = original(
+                                info, "source_atom_map", int(row["atom_index"])
+                            )
+                        writer.writerow(row)
             archive.writestr(
                 "sources.json",
                 json.dumps(
@@ -136,7 +224,11 @@ def publish(job: Job, result: Result) -> None:
         )
         verified = (
             len(files) == 3
-            and manifest["complex_sha256"] == files[pocket]
+            and manifest.get("complex_sha256") == files[pocket]
+            and (grand or result.metrics.get("best_pose_id") not in (None, "", "NA"))
+            and _matched_ligand(
+                manifest, Path(result.paths[pocket]), Path(result.paths[ligand])
+            )
             and result.status == JobStatus.COMPLETED
         )
         record = root / "host-pocket.json"
@@ -147,6 +239,7 @@ def publish(job: Job, result: Result) -> None:
                 job=job.id,
                 inputs=job.metadata["host_input_sha256"],
                 selection=manifest,
+                pose_id=result.metrics.get("best_pose_id"),
                 review=job.metadata["host_preparation"],
                 files=files,
                 unit="angstrom",
@@ -163,6 +256,16 @@ def publish(job: Job, result: Result) -> None:
             if key in result.paths:
                 path = Path(result.paths[key])
                 record = json.loads(path.read_text())
+                from .host_lineage import lineage
+
+                parent = sources.get("trajectory", [None])[0] or {}
+                member = lineage(record, parent, job.metadata["host_input_sha256"])
+                record["lineage"] = member
+                result.extra["host_members"] = {
+                    p: dict(member, port=p)
+                    for p in ("output_structure", "output_trajectory")
+                    if p in result.paths
+                }
                 record.update(
                     source_assets=job.metadata["host_input_sha256"],
                     source_producers=sources,

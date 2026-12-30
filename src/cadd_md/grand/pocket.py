@@ -71,6 +71,9 @@ class PocketManifest(ContractRecord):
     role: Literal["pocket_hydrated"] = "pocket_hydrated"
     structure: StructureManifest
     selection: PocketSelection
+    ligand_sha256: str | None = None
+    ligand_template_sha256: str | None = None
+    ligand_atom_mapping: dict[int,int] | None = None
     complex_sha256: str
     source_archive_sha256: str
     ligand_resname: str

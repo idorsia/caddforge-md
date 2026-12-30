@@ -497,7 +497,13 @@ if find_spec("caddforge.host") is not None and hasattr(import_module("caddforge.
     from .host_results import publish
     simulations(GaMDTool, GaMDAnalysisTool, OpenBPMDTool, PlainMDTool, TrajectoryAnalysisTool)
     from .host_profiles import configure_cofactors
-    configure_cofactors(MinimizeTool)
+    if getattr(import_module("caddforge.host"), "PRODUCER_REVIEW_VERSION", 0):
+        configure_cofactors(MinimizeTool)
     for _tool in (MinimizeTool,FixStructureTool,CenterAndAlignTool,ExtractFramesTool,ClusterRepresentativeTool,GrandTool,InduciaTool):
+        if not getattr(import_module("caddforge.host"), "PRODUCER_REVIEW_VERSION", 0):
+            _tool.host_output_ports = tuple(p for p in _tool.host_output_ports if p.name != "pocket_identity")
+            continue
+        from caddforge.host import Capabilities
+        _tool.host_spec = _tool.host_spec.model_copy(update={"setup": Capabilities(required=("producer-review.v1",), optional=("workbench.v1",))})
         _tool.review_host_inputs=staticmethod(review)
         _tool.publish_host_results=staticmethod(publish)

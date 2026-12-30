@@ -199,6 +199,8 @@ class ExtractFramesWorkflow(TrajectoryWorkflowMixin, Workflow):
                 self._append_stdout_message(stdout_path, f"[extract-frames] Using scratch work root: {work_root}")
             report_stage("extract_frames", summary="Extract frames")
             self._portable = "host_review" in job.metadata
+            source = job.metadata.get("host_sources", {}).get("trajectory", [None])[0] or {}
+            self._clock = source.get("member", {}).get("frame_time_segments", [])
             process_payload = self._process_frames(output_work_dir)
             if output_work_dir != output_dir:
                 if output_dir.exists():
@@ -293,6 +295,7 @@ class ExtractFramesWorkflow(TrajectoryWorkflowMixin, Workflow):
                 last_ns=self.config.last_ns,
                 frame_slice=self.config.frame_slice,
             ),
+            clock=getattr(self, "_clock", []),
         )
         trajectory = selected.trajectory
         if getattr(self, "_portable", False):
