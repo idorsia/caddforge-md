@@ -1,14 +1,14 @@
 # CADDForge MD Plugin
 
 Install this plugin with `python -m pip install caddforge-md`. It depends directly
-on `caddforge-core>=0.28.0`; Python imports and CLI commands still use `caddforge`.
+on `caddforge-core>=0.28.1`; Python imports and CLI commands still use `caddforge`.
 For the complete public toolbox, including user-facing extras, install
 `python -m pip install caddforge`. When migrating an existing environment, uninstall
 the former `caddforge` core distribution before installing renamed core and updated plugins.
 
 `caddforge-md` provides molecular dynamics workflows as plugins for CADDForge.
 
-MD 0.17.0 requires `caddforge-core>=0.28.0`, `caddforge-descriptors>=0.15.0`
+MD 0.17.0 requires `caddforge-core>=0.28.1`, `caddforge-descriptors>=0.15.0`
 and `caddforge-docking>=0.9.0`. Its GUI extra requires `caddforge-gui>=0.12.0`.
 
 ## Implemented Tools
@@ -1024,7 +1024,7 @@ caddforge run md gamd --config examples/gamd/complex.yaml
 Install the `gamd` extra plus AmberTools. `production_ns` is required;
 `repeats` and `seed` control independent runs. See the [protocol, examples,
 restart contract and scientific qualification limits](examples/gamd/README.md).
-GaMD is included in MD 0.17.0 and bundle 0.31.0 with core 0.28.0.
+GaMD is included in MD 0.17.0 and bundle 0.31.0 with core 0.28.1.
 Implementation tests do not establish target-system convergence or quantitative
 free-energy accuracy.
 
@@ -1032,7 +1032,7 @@ free-energy accuracy.
 ### GaMD workbench setup, monitoring and analysis
 
 The workbench exposes **GaMD** (`md/gamd`) and the independent **GaMD analysis**
-(`md/gamd-analysis`) tool. Use core 0.28.0, MD 0.17.0 and GUI 0.12.0 in matching
+(`md/gamd-analysis`) tool. Use core 0.28.1, MD 0.17.0 and GUI 0.12.0 in matching
 controller and worker installations. Existing CLI/Python
 `md/gamd` configurations, including `mode: analyze`, remain supported.
 
@@ -2434,7 +2434,7 @@ glycine pocket. Thresholds need application-specific validation.
 
 ### Host molecular handoffs
 
-Use the paired Core candidate for producer review and grouped files. Select
+Use Core 0.28.1 or newer for producer review and grouped files. Select
 an issued topology and trajectory from the same attempt and replica. In
 `md/trajectory-analysis` pass ordered handle arrays named `topologies` and
 `sources`. For GaMD reanalysis use an issued `replicas_manifest`. Coordinate

@@ -8,7 +8,7 @@ description = "Molecular dynamics workflows for the CADDForge toolbox."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-  "caddforge-core>=0.28.0",
+  "caddforge-core>=0.28.1",
   "caddforge-descriptors>=0.15.0",
   "caddforge-docking>=0.9.0",
   "gemmi==0.7.5",
