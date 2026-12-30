@@ -25,12 +25,15 @@ def identity(atom: Any) -> dict[str, Any]:
 
 
 def mapping(
-    atoms: Any, structure: Path, trajectory: Path, source: Any, clock: dict, config: Any
+    atoms: Any, structure: Path, trajectory: Path, source: Any, clock: dict, config: Any, member: dict | None = None
 ) -> None:
     """Reopen the pair and verify its order and frame clock before publication."""
     import MDAnalysis as mda
     import numpy as np
 
+    from ..host_lineage import issued_step
+    member = member or {}
+    segments = member.get("frame_time_segments", [])
     root = trajectory.parent
     reference = mda.Universe(str(structure))
     output = mda.Universe(str(structure), str(trajectory))
@@ -81,7 +84,12 @@ def mapping(
                 or (fmt == ".xtc" and step != after.data.get("step"))
             ):
                 raise ValueError("Frame clock changed during transformation")
-            writer.writerow((i, i, before.time if known else None, step))
+            time_ps = before.time if known else None
+            if segments:
+                segment = next(s for s in segments if s["first_frame"]<=i<s["stop_frame"])
+                time_ps=segment["first_time_ps"]+(i-segment["first_frame"])*segment["interval_ps"]
+            production = issued_step(member, i)
+            writer.writerow((i, i, time_ps, step if production is None else production))
     payload = dict(
         version=1,
         indices="zero-based",
@@ -90,7 +98,7 @@ def mapping(
         source_order="user-supplied topology order; trajectory stores no atom identities",
         step_source="source simulation step",
         clock_role="output indexing" if source_format == ".xtc" and fmt == ".dcd" else "source",
-        time_source=("CHARMM DCD header" if source_format == ".dcd" else "XTC frame")
+        time_source="producer" if segments else ("CHARMM DCD header" if source_format == ".dcd" else "XTC frame")
         if known
         else "unknown",
         clock=clock,

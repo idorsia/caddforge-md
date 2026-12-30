@@ -4,6 +4,8 @@
   ],
   "tests": [
     "tests/test_host_methods.py",
+    "tests/test_host_handoffs.py",
+    "tests/test_host_recorded.py",
     "tests/test_host_readiness.py",
     "tests/test_host_structures.py",
     "tests/test_extract_frames_workflow.py",

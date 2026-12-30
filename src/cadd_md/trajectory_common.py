@@ -126,7 +126,7 @@ def resolve_frame_indices(selection: FrameSelection, times_ps: list[float] | np.
     raise ValueError("No frame-selection mode configured.")
 
 
-def load_selected_trajectory(topology_path: Path | Any, trajectory_path: Path, selection: FrameSelection) -> SelectedTrajectory:
+def load_selected_trajectory(topology_path: Path | Any, trajectory_path: Path, selection: FrameSelection, *, clock: list[dict[str,Any]] | None = None) -> SelectedTrajectory:
     """Load and slice a trajectory with MDTraj."""
 
     try:
@@ -135,9 +135,23 @@ def load_selected_trajectory(topology_path: Path | Any, trajectory_path: Path, s
         raise RuntimeError("trajectory tools require mdtraj in the runtime environment.") from exc
 
     topology = str(topology_path) if isinstance(topology_path, (str, Path)) else topology_path
+    if isinstance(topology,str) and topology.endswith(".json"):
+        from .trajectory_metadata import load_topology
+        topology=load_topology(Path(topology))
     trajectory = md.load(str(trajectory_path), top=topology)
     from .frame_clock import restore_time
-    restore_time(trajectory, trajectory_path)
+    if clock:
+        times = []
+        for segment in clock:
+            if len(times) != segment["first_frame"]:
+                raise ValueError("Incomplete producer clock")
+            times.extend(segment["first_time_ps"] + i * segment["interval_ps"]
+                         for i in range(segment["stop_frame"] - segment["first_frame"]))
+        if len(times) != trajectory.n_frames:
+            raise ValueError("Producer clock length mismatch")
+        trajectory.time = np.asarray(times)
+    else:
+        restore_time(trajectory, trajectory_path)
     # CHARMM stores the integration step in float32. Bound cutoff error
     # by duration, independent of the absolute start of the trajectory.
     tolerance = (selection.last_ns or 0) * 1000 * float(np.finfo(np.float32).eps) if trajectory_path.suffix.lower() == ".dcd" else 0.0

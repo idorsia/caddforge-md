@@ -611,6 +611,8 @@ class PlainMDWorkflow(Workflow):
                             output_dir / self.config.trajectory_filename
                         ),
                         "trajectory_format": "xtc",
+                        "step_origins":[s.get("first_step") for s in self._segments if "first_time_ps" in s],
+                        "interval_steps":self.config.report_interval,
                         "frame_time_segments": [
                             {
                                 "first_frame": segment["frame_start"],
@@ -1100,6 +1102,7 @@ class PlainMDWorkflow(Workflow):
             count = int(xtc_reporter._xtc._modelCount)
             segment.setdefault("frame_start", count - 1)
             segment["frame_stop"] = count
+            segment.setdefault("first_step",getattr(_sim,"currentStep",None))
             if "first_time_ps" not in segment:
                 segment["first_time_ps"] = float(
                     _state.getTime().value_in_unit(openmm["picosecond"])

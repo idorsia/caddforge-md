@@ -109,7 +109,7 @@ FORMATS = {
     "amber_topology": ("prmtop", "parm7"),
     "amber_coordinates": ("inpcrd", "rst7"),
     "trajectory": ("dcd", "xtc"),
-    "topology": ("pdb",),
+    "topology": ("pdb", "prmtop", "parm7", "json"),
 }
 
 
@@ -156,10 +156,30 @@ def outputs(name: str) -> tuple:
             structure("minimized_complex"),
             structure("minimized_protein"),
             structure("minimized_ligand", "sdf"),
+            *(
+                output(k, k, "json", optional=True)
+                for k in (
+                    "diagnostics",
+                    "preparation_summary",
+                    "atom_mapping",
+                    "structure_manifest",
+                    "protein_states",
+                    "protein_links",
+                )
+            ),
             output("output_mapping", "atom identities", "json"),
         )
     if name == "grand":
         return (
+            *(
+                output(k, k, "json", optional=True)
+                for k in (
+                    "pocket_identity",
+                    "pocket_manifest",
+                    "ligand_binding",
+                    "trajectory_topology",
+                )
+            ),
             structure("representative_pocket_complex"),
             structure("representative_complex", optional=True),
             structure("representative_protein"),
@@ -167,6 +187,14 @@ def outputs(name: str) -> tuple:
         )
     if name == "inducia":
         return (
+            output(
+                "pocket_identity",
+                "Selected ligand and hydrated complex",
+                "json",
+                optional=True,
+            ),
+            output("best_pocket_manifest", "Selected pocket", "json", optional=True),
+            output("pose_manifest", "Pose identities", "csv", "table"),
             structure("best_complex"),
             structure("best_pocket_complex", optional=True),
             structure("best_protein"),

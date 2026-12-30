@@ -173,6 +173,8 @@ class CenterAndAlignWorkflow(Workflow):
 
             output_trajectory = output_work_dir / self._output_trajectory_filename()
             output_structure = output_work_dir / self._output_structure_filename()
+            producer = job.metadata.get("host_sources", {}).get("trajectory", [None])[0] or {}
+            self._member = producer.get("member", {})
             self._publish_mapping = ("host_review" in job.metadata or "gui_contract_version" in job.metadata) and self.config.trajectory_path.suffix.lower() in {".xtc", ".dcd"} and output_trajectory.suffix.lower() in {".xtc", ".dcd"}
             report_stage("transform_trajectory", summary="Transform trajectory")
             process_payload = self._process_trajectory(output_trajectory, output_structure)
@@ -316,7 +318,7 @@ class CenterAndAlignWorkflow(Workflow):
                 frames_processed += 1
         if getattr(self, "_publish_mapping", False):
             from .mapping import mapping
-            mapping(keep_atoms, output_structure, output_trajectory, universe.trajectory, clock, self.config)
+            mapping(keep_atoms, output_structure, output_trajectory, universe.trajectory, clock, self.config, getattr(self,"_member",{}))
         return {"frames_processed": frames_processed, "atoms_written": int(keep_atoms.n_atoms)}
 
     def _build_reference_alignment(self, mda: Any, trans: Any) -> Any:
